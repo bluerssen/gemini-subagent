@@ -75,3 +75,95 @@ find_agy || die "agy not found or not working" \
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gemini-run.XXXXXX")
 if [ -t 0 ]; then : > "$WORK/brief.txt"; else cat > "$WORK/brief.txt"; fi
 [ -s "$WORK/brief.txt" ] || [ "$MODE" != task ] || die "no brief on stdin" "$USAGE"
+
+# ---- prompt ----------------------------------------------------------------
+
+build_prompt() {
+  {
+    echo "You are working as a subagent for another AI coding agent, which will check your work."
+    # shellcheck disable=SC2088  # the paths are text for Gemini, not for the shell
+    echo "Ignore everything under ~/.claude, ~/.codex, ~/.agents, .claude/skills and .agents/skills. Those files are instructions for other agents, not for you."
+    echo "--- task ---"
+    cat "$WORK/brief.txt"
+  } > "$WORK/prompt.txt"
+}
+
+# ---- run -------------------------------------------------------------------
+
+run_agy() {
+  AGY_EXIT=0
+  # The prompt goes in on stdin as one JSON line, so its size and quoting never matter.
+  jq -Rsc '{event: "user", message: {content: .}}' < "$WORK/prompt.txt" |
+    GEMINI_SUBAGENT_ACTIVE=1 "$AGY" --model "$MODEL" --disable-slash-commands \
+      --input-format stream-json --output-format stream-json --print-timeout "$TIMEOUT" \
+      > "$WORK/events.jsonl" 2> "$WORK/stderr.log" || AGY_EXIT=$?
+  # agy can print plain text on stdout, so skip any line that is not a JSON object.
+  RESULT=$(jq -Rc 'fromjson? | select(type == "object" and .event == "result") | .result' "$WORK/events.jsonl" | tail -n 1)
+}
+
+# rget FILTER: a value from the last result event, empty when absent.
+rget() { [ -n "$RESULT" ] && printf '%s' "$RESULT" | jq -r "$1 // empty"; }
+
+NOTES=""
+note() { NOTES="$NOTES$1"$'\n'; }
+
+# Sets STATUS and REASON. First match wins.
+classify() {
+  local status err denied
+  status=$(rget .status)
+  err=$(rget .error)
+  [ -n "$err" ] || [ "$AGY_EXIT" = 0 ] || err=$(head -n 1 "$WORK/stderr.log")
+  denied=$(rget '.denied_actions[]?.action' | sort -u | tr '\n' ' ')
+  REASON=""
+  if grep -q "authentication required" "$WORK/stderr.log"; then
+    STATUS=failed REASON="not signed in"
+    note "Run agy once to sign in."
+  elif [ "$(rget .finished_reason)" = print_timeout ]; then
+    STATUS=incomplete REASON="timed out after $TIMEOUT"
+  elif { [ "$AGY_EXIT" != 0 ] && [ -z "$RESULT" ]; } || [ "$status" = ERROR ] || [ "$status" = INVALID ]; then
+    STATUS=failed REASON=${err%%$'\n'*}
+    [ -n "$REASON" ] || REASON="agy exited $AGY_EXIT"
+    case "$err" in *model*)
+      note "$REASON"
+      REASON="agy rejected model $MODEL"
+      note "Models this account can use:"
+      NOTES="$NOTES$("$AGY" models 2>/dev/null | cut -f1 | sed 's/^/  /')"$'\n'
+      ;;
+    esac
+  elif [ -n "$denied" ] || grep -q "auto-denied" "$WORK/stderr.log"; then
+    STATUS=incomplete REASON="Gemini was refused a tool"
+    # agy's own stderr advice recommends skipping all permissions, so it is never passed on.
+    note "Gemini needed a permission that a headless run cannot grant: ${denied:-unknown}"
+  elif [ -z "$RESULT" ] || [ "$status" != SUCCESS ]; then
+    STATUS=incomplete REASON="agy returned no finished result"
+  elif [ -z "$(rget .response)" ]; then
+    STATUS=incomplete REASON="empty answer"
+  else
+    STATUS=ok
+  fi
+}
+
+# Prints the status block and Gemini's answer, then exits with the status code.
+report() {
+  local code=0 v
+  case "$STATUS" in failed) code=1 ;; incomplete) code=2 ;; violation) code=3 ;; esac
+  echo "STATUS: $STATUS${REASON:+ ($REASON)}"
+  echo "MODEL: $MODEL"
+  v=$(rget .duration_seconds) && [ "${v:-0}" != 0 ] && echo "DURATION: ${v%.*}s"
+  v=$(rget .usage.total_tokens) && [ "${v:-0}" != 0 ] && echo "TOKENS: $v"
+  v=$(rget .conversation_id) && [ -n "$v" ] && echo "CONVERSATION: $v"
+  printf '%s' "$NOTES" | sed 's/^/NOTE: /'
+  if [ "$STATUS" != ok ]; then
+    KEEP_WORK=1
+    echo "LOGS: $WORK/events.jsonl $WORK/stderr.log"
+  fi
+  v=$(rget .response) && [ -n "$v" ] && printf '%s\n%s\n' "--- response ---" "$v"
+  exit "$code"
+}
+
+# ---- main ------------------------------------------------------------------
+
+build_prompt
+run_agy
+classify
+report

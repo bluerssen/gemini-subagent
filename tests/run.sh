@@ -31,7 +31,7 @@ gemini() {
 }
 
 agy_argv() { cat "$LOG/argv" 2>/dev/null || true; }
-agy_prompt() { jq -r .message.content "$LOG/stdin"; }
+agy_prompt() { jq -j .message.content "$LOG/stdin"; }
 agy_calls() { if [ -f "$LOG/calls" ]; then wc -l < "$LOG/calls" | tr -d ' '; else echo 0; fi; }
 fixture_response() { jq -Rr 'fromjson? | select(.event == "result") | .result.response' "$ROOT/tests/fixtures/$1.jsonl"; }
 state_dir() { echo "$XDG_STATE_HOME"/gemini-subagent/*; }
@@ -60,6 +60,57 @@ test_empty_brief() {
 test_unknown_flag() { gemini --bogus; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0; }
 test_review_with_edit() { gemini review --edit; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0; }
 test_status_first_line() { gemini --bogus; assert_eq "$(head -1 <<<"$OUT" | cut -c1-8)" "STATUS: "; }
+
+# ---- run and report --------------------------------------------------------
+
+test_ok() {
+  gemini
+  assert_eq "$CODE" 0; assert_eq "$(head -1 <<<"$OUT")" "STATUS: ok"
+  assert_contains "$OUT" "MODEL: gemini-4-neon-high"; assert_contains "$OUT" "CONVERSATION: conv-123"
+  assert_contains "$OUT" "TOKENS: 14384"; assert_contains "$OUT" "DURATION: 3s"
+  assert_eq "$(sed '1,/^--- response ---$/d' <<<"$OUT")" "$(fixture_response ok)"
+  assert_not_contains "$OUT" "LOGS: "
+}
+test_agy_flags() {
+  gemini; a=$(agy_argv)
+  for f in --model gemini-4-neon-high --disable-slash-commands --input-format --output-format stream-json --print-timeout 9m; do
+    assert_contains "$a" "$f"
+  done
+  assert_not_contains "$a" "--dangerously-skip-permissions"; assert_not_contains "$a" "--continue"
+  assert_eq "$(cat "$LOG/active")" 1
+}
+test_model_override() {
+  GEMINI_SUBAGENT_MODEL=m-env gemini; assert_contains "$(agy_argv)" m-env
+  gemini --model m-flag; assert_contains "$(agy_argv)" m-flag
+}
+test_timeout_flag() { gemini --timeout 30m; assert_contains "$(agy_argv)" 30m; }
+test_brief_survives() {
+  # shellcheck disable=SC2016  # the brief must contain these characters literally
+  printf '/plan "quoted" back\\slash\nünïcödé 🍌\n$(not run) `nor this`\n' > "$BRIEF_FILE"; gemini
+  assert_eq "$(wc -l < "$LOG/stdin" | tr -d ' ')" 1
+  assert_eq "$(agy_prompt | tail -n 3)" "$(cat "$BRIEF_FILE")"
+  assert_not_contains "$(agy_prompt | head -1)" "/plan"
+}
+test_preamble() { gemini; assert_contains "$(agy_prompt)" "subagent"; assert_contains "$(agy_prompt)" "/.claude, "; }
+test_refused() {
+  FAKE_AGY_SCENARIO=refused gemini
+  assert_eq "$CODE" 2; assert_contains "$OUT" "STATUS: incomplete"
+  assert_contains "$OUT" "NOTE: "; assert_contains "$OUT" "command"; assert_contains "$OUT" "LOGS: "
+  assert_not_contains "$OUT" "dangerously"
+}
+test_timeout() { FAKE_AGY_SCENARIO=timeout gemini; assert_eq "$CODE" 2; assert_contains "$OUT" "timed out after 9m"; }
+test_empty_response() { FAKE_AGY_SCENARIO=empty gemini; assert_eq "$CODE" 2; assert_contains "$OUT" "STATUS: incomplete"; }
+test_unauth() { FAKE_AGY_SCENARIO=unauth gemini; assert_eq "$CODE" 1; assert_contains "$OUT" "sign in"; }
+test_unknown_model() {
+  FAKE_AGY_SCENARIO=unknown-model gemini --model nope
+  assert_eq "$CODE" 1; assert_contains "$OUT" "STATUS: failed (agy rejected model nope)"
+  assert_contains "$OUT" "$(awk 'NR==1{print $1}' "$ROOT/tests/fixtures/models.txt")"
+}
+test_noise_in_stream() { FAKE_AGY_SCENARIO=noise gemini; assert_eq "$CODE" 0; assert_contains "$OUT" "banana"; }
+test_logs_kept_on_failure() {
+  FAKE_AGY_SCENARIO=refused gemini
+  logs=$(sed -n 's/^LOGS: //p' <<<"$OUT"); [ -s "${logs%% *}" ] || fail "events log missing: $logs"
+}
 
 # ---- runner ----------------------------------------------------------------
 
