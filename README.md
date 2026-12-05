@@ -77,25 +77,29 @@ Shortened docs/intro.md from 14 lines to 7.
 | Status | Exit code | Meaning |
 |---|---|---|
 | `ok` | 0 | Gemini finished and answered. |
-| `failed` | 1 | `agy` did not run: not installed, not signed in, or an unknown model. |
-| `incomplete` | 2 | It timed out, gave no answer, or needed a tool it was refused. |
-| `violation` | 3 | Files changed during a read-only run, or git's own config or hooks changed. |
+| `failed` | 1 | The run did not start, or `agy` reported an error: not installed, not signed in, an unknown model, nothing to review. |
+| `incomplete` | 2 | It timed out, gave no answer, stopped early, or needed a tool it was refused. |
+| `violation` | 3 | Files changed during a read-only run, or git's config or hooks changed. |
+
+Only the lines above the first `--- response ---` come from the script. Everything after it is Gemini's text.
 
 ## What Gemini can and cannot do
 
 | Run | Gemini can | Gemini cannot |
 |---|---|---|
-| Edit (the default inside a git repo when you ask for Gemini) | Change files inside the repo. Run commands in `agy`'s OS sandbox. | Touch anything outside the repo. Use the network from a command. Write inside `.git`. |
+| Edit (the default inside a git repo when you ask for Gemini) | Change files inside the repo. Run commands in `agy`'s OS sandbox, which can also write temp folders. | Write anywhere else. Use the network from a command. Write inside `.git`. |
 | Read-only (`--read-only`, `review`, `challenge`, and every run your agent starts on its own) | Read files. | Write any file. Run any command. |
 | Outside a git repo | Read-only, unless you pass `--edit`. | |
 
 How that is enforced:
 
-- **Read-only is a hard block.** The script passes `agy` per-run deny rules for all writes and all commands. They are never saved to your `agy` settings.
+- **Read-only is a hard block.** The script passes `agy` per-run deny rules for all writes and all commands. They beat any allow rule of yours, and they are never saved to your `agy` settings.
 - **Edit runs are scoped by `agy` itself.** The script uses `agy`'s accept-edits mode with its sandbox. It never uses `--dangerously-skip-permissions`.
-- **You see exactly what changed.** The script records the working tree before and after each run and lists the difference under `CHANGED:`. The `RESTORE:` command undoes exactly that, and nothing runs it for you.
-- **A refusal is never reported as success.** `agy` exits 0 when it refuses a tool, so the script reads the result itself.
-- **The script's own git calls cannot be turned against you.** They switch off every filter, hook and fsmonitor your git config names, and the script stops if git's config or hooks changed during a run.
+- **You see what changed.** The script records the working tree before and after each run and lists the difference under `CHANGED:`. The `RESTORE:` command undoes exactly that, and nothing runs it for you. See the limits below for what git cannot see.
+- **A refused tool is not reported as success.** `agy` exits 0 when it refuses a tool, so the script reads the result itself. In a read-only run, a blocked write is the guard working, so it is listed in a note and the answer still counts.
+- **Only a clean finish is `ok`.** A timeout, an early stop, a non-zero exit, an empty answer or a different model than you asked for all report `incomplete`.
+- **The script's own git calls cannot be turned against you.** They switch off every filter, hook and fsmonitor your git config names, and they skip submodules, where git would run that repo's own config. The script reports a `violation` if git's config or hooks changed during a run.
+- **Nothing the script trusts sits where Gemini can write.** Its work files live in `~/.local/state/gemini-subagent`, not in temp, and an edit run is refused if the skill itself is inside the repo.
 
 ## Settings
 
@@ -111,11 +115,13 @@ Flags: `--read-only`, `--edit`, `--out FILE`, `--continue`, `--model NAME`, `--t
 
 - **Read-only runs cannot run any command,** not even a harmless one like `git log`. Put what Gemini needs in the brief.
 - **Commands in an edit run have no network.** If Gemini tries something the sandbox does not allow, `agy` ends the turn and the run is `incomplete`.
-- **Files ignored by git are not tracked.** A change to `.env` would not show under `CHANGED:`. `agy`'s sandbox blocks commands from sensitive paths, and this script adds nothing to that.
+- **Files ignored by git are not tracked.** A change to `.env` would not show under `CHANGED:`, and neither would files under an ignore rule the run itself added. `agy`'s sandbox blocks commands from sensitive paths, and this script adds nothing to that.
+- **Changes inside nested git repos are not tracked.** That covers submodules and clones kept inside the repo. A note names the submodules.
 - **`RESTORE:` is wrong for files behind a git filter** such as Git LFS. The script reads and writes them unfiltered, so restore those with git itself.
-- **Do not edit files during a read-only run.** The script cannot tell your change from Gemini's and reports a `violation`.
+- **One run per repo at a time when a run writes into the repo.** The script cannot tell your change, or another run's `--out` file, from Gemini's, and reports a `violation`.
+- **An edit run is refused when the skill lives inside the repo it would edit.** Use `--read-only` there, or install the skill somewhere else.
+- **Logs of runs that did not finish are kept for a week** in `~/.local/state/gemini-subagent`. They hold the brief and `agy`'s raw output.
 - **Gemini follows your repo's `AGENTS.md`,** because `agy` reads it.
-- **One edit run per repo at a time.**
 
 ## Terms
 

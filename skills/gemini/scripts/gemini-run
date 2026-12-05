@@ -2,6 +2,10 @@
 # gemini-run: hand a brief (stdin) to Gemini through the Antigravity CLI (agy),
 # then print a checked status block followed by Gemini's answer.
 # Runs on bash 3.2 (macOS). Needs jq, git and a signed-in agy.
+#
+# The whole script sits inside one brace group. bash reads a script while it runs it, so a
+# rewrite of this file during a run would otherwise execute. A group is parsed whole first.
+{
 set -u
 
 USAGE='usage: gemini-run [task|review|challenge] [--read-only|--edit] [--model NAME] [--continue] [--out FILE] [--timeout DUR] [--base REF] < brief'
@@ -41,11 +45,12 @@ find_agy() {
 
 # Git as this script runs it. Gemini can edit files in the repo, and the repo's config may name
 # one of them as a filter or fsmonitor, so everything config can make git execute is switched off.
+# Line-ending and colour settings are pinned too, so a snapshot holds the files' exact bytes.
 # ponytail: files behind a filter such as LFS are snapshotted and restored unfiltered, so RESTORE
 # is wrong for those. Allow known-safe filters here if that starts to matter.
 safe_git_flags() {
   local name
-  GIT_SAFE=(--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null)
+  GIT_SAFE=(--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.autocrlf=false -c color.ui=false)
   while read -r name; do
     GIT_SAFE=("${GIT_SAFE[@]}" -c "filter.$name.clean=" -c "filter.$name.smudge=" -c "filter.$name.process=" -c "filter.$name.required=false")
   done < <(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process)$' 2>/dev/null | sed -E 's/^filter\.(.*)\.[a-z]+$/\1/' | sort -u)
@@ -59,8 +64,9 @@ if [ "${1:-}" = --restore ]; then
   case "${3:-x}${4:-x}" in *[!0-9a-f]*) die "--restore takes a folder and two tree ids" ;; esac
   if [ $# != 4 ] || ! cd "$2"; then die "--restore takes a folder and two tree ids"; fi
   safe_git_flags
-  sgit diff --binary --no-ext-diff --no-textconv "$3" "$4" | sgit apply ||
-    die "could not restore" "The files have changed again since the run."
+  # The prefixes and whitespace handling are spelled out so the user's git config cannot change them.
+  sgit diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$3" "$4" |
+    sgit apply --whitespace=nowarn || die "could not restore" "The files have changed again since the run."
   exit 0
 fi
 SELF=$(cd "$(dirname -- "$0")" && pwd -P)/$(basename -- "$0")
@@ -104,8 +110,18 @@ find_agy || die "agy not found or not working" \
   "Install the Antigravity CLI and sign in: https://antigravity.google/docs/getting-started" \
   "Or set GEMINI_SUBAGENT_AGY to the agy binary."
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/gemini-run.XXXXXX")
-if [ -t 0 ]; then : > "$WORK/brief.txt"; else cat > "$WORK/brief.txt"; fi
+# The work folder holds the prompt and agy's raw output, which this script trusts. It lives in
+# the state folder and not in temp, because commands in agy's sandbox can write temp folders.
+STATE_ROOT=${XDG_STATE_HOME:-$HOME/.local/state}/gemini-subagent
+mkdir -p "$STATE_ROOT" || die "cannot create $STATE_ROOT"
+STATE_ROOT=$(cd "$STATE_ROOT" && pwd -P)
+find "$STATE_ROOT" -maxdepth 1 -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null # logs of old failed runs
+WORK=$(mktemp -d "$STATE_ROOT/run.XXXXXX") || die "cannot create a work folder in $STATE_ROOT"
+
+# Only a pipe or a file is a brief. A terminal, or the open socket an agent's shell gives a
+# command by default, never ends, so reading it would hang.
+if [ -p /dev/stdin ] || [ -f /dev/stdin ]; then cat > "$WORK/brief.txt"; else : > "$WORK/brief.txt"; fi
+grep -q '[^[:space:]]' "$WORK/brief.txt" || : > "$WORK/brief.txt"
 [ -s "$WORK/brief.txt" ] || [ "$MODE" != task ] || die "no brief on stdin" "$USAGE"
 
 # ---- workspace and access --------------------------------------------------
@@ -126,7 +142,7 @@ if top=$(git rev-parse --show-toplevel 2>/dev/null); then
   safe_git_flags
 fi
 WORKSPACE=$(pwd -P)
-STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/gemini-subagent/$(printf %s "$WORKSPACE" | git hash-object --stdin)
+STATE_DIR=$STATE_ROOT/$(printf %s "$WORKSPACE" | git hash-object --stdin)
 mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
 
 if [ "$MODE" != task ]; then
@@ -134,6 +150,20 @@ if [ "$MODE" != task ]; then
 elif [ -z "$ACCESS" ]; then
   # Without git there is no snapshot to show what changed, so editing must be asked for.
   if [ "$IN_GIT" = 1 ]; then ACCESS=edit; else ACCESS=read-only; fi
+fi
+
+# An edit run can write anywhere in the workspace. If this skill or its state lived there,
+# Gemini could rewrite what the next run executes or trusts.
+if [ "$ACCESS" = edit ]; then
+  case "$SELF" in "$WORKSPACE"/*)
+    die "this skill's own files are inside this repo" \
+      "An edit run could rewrite them. Pass --read-only, or install the skill outside the repo."
+    ;;
+  esac
+  case "$STATE_ROOT/" in "$WORKSPACE"/*)
+    die "the state folder is inside this repo" "Point XDG_STATE_HOME outside the repo, or pass --read-only."
+    ;;
+  esac
 fi
 
 EDIT_MODE=${GEMINI_SUBAGENT_EDIT_MODE:-accept-edits}
@@ -149,7 +179,8 @@ read_only_settings() {
 }
 
 if [ "$ACCESS" = read-only ]; then
-  AGY_FLAGS=(--settings "$(read_only_settings)")
+  # The mode is pinned so every account behaves the same. Deny rules beat it, and beat allow rules.
+  AGY_FLAGS=(--mode=accept-edits --settings "$(read_only_settings)")
   MODE_LABEL="read-only (deny rules)"
 elif [ "$EDIT_MODE" = auto ]; then
   AGY_FLAGS=(--mode=auto)
@@ -168,25 +199,44 @@ if [ "$CONTINUE" = 1 ]; then
   AGY_FLAGS=("${AGY_FLAGS[@]}" "--conversation=$saved")
 fi
 
+# Nested git repos (submodules) are left out of the snapshot. git would run `git status` inside
+# each one under that repo's own config, which this script does not control.
+EXCLUDES=()
+NESTED=""
+if [ "$IN_GIT" = 1 ]; then
+  while IFS= read -r -d '' entry; do
+    case "$entry" in 160000\ *)
+      EXCLUDES=(${EXCLUDES[@]+"${EXCLUDES[@]}"} ":(exclude,literal)${entry#*$'\t'}")
+      NESTED="$NESTED ${entry#*$'\t'}"
+      ;;
+    esac
+  done < <(sgit ls-files -s -z)
+fi
+
 # Prints a tree id for the working tree as it is now, untracked files included.
 # It uses a throwaway copy of the index, so the real index and the files are untouched.
 snapshot() {
-  local idx tree
-  idx=$(mktemp "${TMPDIR:-/tmp}/gsa-index.XXXXXX")
+  local idx=$WORK/index tree
   cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm -f "$idx" # no index yet: git creates one
-  tree=$(export GIT_INDEX_FILE=$idx; sgit add -A . >/dev/null 2>&1 && sgit write-tree)
+  tree=$(
+    export GIT_INDEX_FILE=$idx
+    sgit add -A -- . ${EXCLUDES[@]+"${EXCLUDES[@]}"} >/dev/null 2>"$WORK/snapshot.err" && sgit write-tree 2>>"$WORK/snapshot.err"
+  )
   rm -f "$idx" "$idx.lock"
   [ -n "$tree" ] && echo "$tree"
 }
 
-# Fingerprint of what can make git run a program: its effective config and its hooks.
-# Reading them runs nothing. agy's sandbox already blocks writes there; this is the second guard.
-git_guard() {
+# git's effective config is what can make git run a program. Reading it runs nothing. If it
+# changes during a run, the script stops calling git. agy's sandbox already blocks writes there.
+config_guard() { git config --includes --list 2>&1 | git hash-object --stdin; }
+
+# Hooks never run from this script, but the user's next commit would run them, so a change is
+# reported. Times are left out, because tools rewrite hook files without changing them.
+hooks_guard() {
   local hooks
   hooks=$(git rev-parse --git-path hooks 2>/dev/null)
   {
-    git config --includes --list 2>&1
-    find "$hooks" -exec ls -ldn {} + 2>/dev/null # type, mode, size, time and link target
+    find "$hooks" -exec ls -ldn {} + 2>/dev/null | awk '{ $2 = $3 = $4 = $6 = $7 = $8 = ""; print }'
     find "$hooks" -type f -exec cksum {} + 2>/dev/null
   } | git hash-object --stdin
 }
@@ -218,7 +268,7 @@ prepare_diff() {
     [ -n "$BASE" ] || die "no base branch found" "Pass --base REF."
   fi
   merge_base=$(git merge-base "$BASE" HEAD 2>/dev/null) || die "cannot compare with $BASE"
-  sgit diff --no-ext-diff --no-textconv "$merge_base" "$BEFORE" > "$WORK/diff.txt"
+  sgit diff --no-color --no-ext-diff --no-textconv "$merge_base" "$BEFORE" > "$WORK/diff.txt"
   [ -s "$WORK/diff.txt" ] || die "nothing to review against $BASE"
 }
 
@@ -267,6 +317,8 @@ run_agy() {
   CONVERSATION=$(rget .conversation_id)
   [ -n "$CONVERSATION" ] || CONVERSATION=$(jq -Rr 'fromjson? | select(type == "object" and .event == "init") | .conversation_id // empty' "$WORK/events.jsonl" | head -n 1)
   if valid_id "$CONVERSATION"; then printf '%s\n' "$CONVERSATION" > "$STATE_DIR/conversation"; else CONVERSATION=""; fi
+  ACTUAL_MODEL=$(jq -Rr 'fromjson? | select(type == "object" and .event == "init") | .init.model // empty' "$WORK/events.jsonl" | head -n 1)
+  case "$ACTUAL_MODEL" in *[!A-Za-z0-9._-]*) ACTUAL_MODEL="" ;; esac
 }
 
 # rget FILTER: a value from the last result event, empty when absent.
@@ -275,18 +327,19 @@ rget() { [ -n "$RESULT" ] && printf '%s' "$RESULT" | jq -r "$1 // empty"; }
 NOTES=""
 note() { NOTES="$NOTES$1"$'\n'; }
 
-# Sets STATUS and REASON. First match wins.
+# Sets STATUS and REASON. The first match wins, and only a clean finish is ok.
 classify() {
-  local status err denied blocked
+  local status err denied blocked stopped
   status=$(rget .status)
   err=$(rget .error)
   [ -n "$err" ] || [ "$AGY_EXIT" = 0 ] || err=$(head -n 1 "$WORK/stderr.log")
   denied=$(rget '.denied_actions[]?.action' | sort -u | tr '\n' ' ')
+  stopped=$(rget .finished_reason | tr -cd 'A-Za-z0-9_-')
   REASON=""
   if grep -q "authentication required" "$WORK/stderr.log"; then
     STATUS=failed REASON="not signed in"
     note "Run agy once to sign in."
-  elif [ "$(rget .finished_reason)" = print_timeout ]; then
+  elif [ "$stopped" = print_timeout ]; then
     STATUS=incomplete REASON="timed out after $TIMEOUT"
   elif { [ "$AGY_EXIT" != 0 ] && [ -z "$RESULT" ]; } || [ "$status" = ERROR ] || [ "$status" = INVALID ]; then
     STATUS=failed REASON=${err%%$'\n'*}
@@ -304,25 +357,42 @@ classify() {
     note "Gemini needed a permission that a headless run cannot grant: ${denied:-unknown}"
   elif [ -z "$RESULT" ] || [ "$status" != SUCCESS ]; then
     STATUS=incomplete REASON="agy returned no finished result"
+  elif [ -n "$stopped" ]; then
+    STATUS=incomplete REASON="agy stopped early: $stopped"
+  elif [ "$AGY_EXIT" != 0 ]; then
+    STATUS=incomplete REASON="agy exited $AGY_EXIT"
   elif [ -z "$(rget .response)" ]; then
     STATUS=incomplete REASON="empty answer"
   else
     STATUS=ok
   fi
 
+  if [ -n "$ACTUAL_MODEL" ] && [ "$ACTUAL_MODEL" != "$MODEL" ]; then
+    note "agy ran $ACTUAL_MODEL, not $MODEL."
+    if [ "$STATUS" = ok ]; then STATUS=incomplete REASON="agy ran a different model"; fi
+  fi
   blocked=$(jq -Rr 'fromjson? | .step_update.tool_info? | select((.error.message? // "") | contains("deny rule")) | .name' "$WORK/events.jsonl" | sort -u | tr '\n' ' ')
-  [ -z "$blocked" ] || note "A deny rule blocked: ${blocked% }"
+  if [ -n "$blocked" ]; then
+    note "A deny rule blocked: ${blocked% }"
+    # In a read-only run that is the guard working. In an edit run the work is not done.
+    if [ "$ACCESS" = edit ] && [ "$STATUS" = ok ]; then STATUS=incomplete REASON="a deny rule blocked a tool"; fi
+  fi
   ! grep -q "mode auto is not available" "$WORK/stderr.log" ||
     note "auto mode is not available for this account, so agy refuses edits. Unset GEMINI_SUBAGENT_EDIT_MODE."
+  [ -z "$NESTED" ] || note "Changes inside nested git repos are not tracked:$NESTED"
   if [ "$SNAPSHOT_FAILED" = 1 ] && [ "$STATUS" = ok ]; then
     STATUS=incomplete REASON="could not check what changed"
   fi
   if [ "$ACCESS" = read-only ] && [ -n "$CHANGES" ]; then
     STATUS=violation REASON="files changed during a read-only run"
   fi
+  if [ "$HOOKS_CHANGED" = 1 ]; then
+    STATUS=violation REASON="git hooks changed during the run"
+    note "git runs hook files on your next commit. Inspect $(git rev-parse --git-path hooks 2>/dev/null) first."
+  fi
   if [ "$GIT_TAMPERED" = 1 ]; then
-    STATUS=violation REASON="git's own config or hooks changed during the run"
-    note "Do not run git in this repo until you have inspected .git/config and .git/hooks."
+    STATUS=violation REASON="git's config changed during the run"
+    note "Do not run git in this repo until you have inspected .git/config."
     note "File changes were not listed, because listing them would run git."
   fi
 }
@@ -332,10 +402,13 @@ report() {
   local code=0 v
   case "$STATUS" in failed) code=1 ;; incomplete) code=2 ;; violation) code=3 ;; esac
   echo "STATUS: $STATUS${REASON:+ ($REASON)}"
-  echo "MODEL: $MODEL"
+  echo "MODEL: ${ACTUAL_MODEL:-$MODEL}"
   echo "MODE: $MODE_LABEL"
-  v=$(rget .duration_seconds) && [ "${v:-0}" != 0 ] && echo "DURATION: ${v%.*}s"
-  v=$(rget .usage.total_tokens) && [ "${v:-0}" != 0 ] && echo "TOKENS: $v"
+  # Numbers only: these lines sit above the answer, where the host trusts what it reads.
+  v=$(rget .duration_seconds)
+  case "$v" in "" | 0 | *[!0-9.]*) ;; *) echo "DURATION: ${v%.*}s" ;; esac
+  v=$(rget .usage.total_tokens)
+  case "$v" in "" | 0 | *[!0-9]*) ;; *) echo "TOKENS: $v" ;; esac
   [ -z "$CONVERSATION" ] || echo "CONVERSATION: $CONVERSATION"
   printf '%s' "$NOTES" | sed 's/^/NOTE: /'
   if [ -n "$CHANGES" ]; then
@@ -358,33 +431,40 @@ report() {
 # ---- main ------------------------------------------------------------------
 
 # Saves the answer byte for byte, so the host never retypes it. Gemini could have planted a
-# symlink at the path or swapped its folder during the run, so the folder is checked again and
-# noclobber makes the shell create the file itself or fail; it never writes through a link.
+# link or a device at the path, or swapped its folder, during the run. So the folder is checked
+# again, the path must still be free, and noclobber makes the shell create the file or fail.
 write_out() {
   [ "$(cd "$(dirname -- "$OUT_FILE")" 2>/dev/null && pwd -P)" = "$(dirname -- "$OUT_FILE")" ] &&
+    [ ! -e "$OUT_FILE" ] && [ ! -L "$OUT_FILE" ] &&
     (set -o noclobber; printf '%s' "$RESULT" | jq -j .response > "$OUT_FILE") 2>/dev/null
 }
 
-BEFORE="" AFTER="" CHANGES="" GUARD="" GIT_TAMPERED=0 SNAPSHOT_FAILED=0 OUT_WRITTEN=0
+BEFORE="" AFTER="" CHANGES="" CONFIG_GUARD="" HOOKS_GUARD=""
+GIT_TAMPERED=0 HOOKS_CHANGED=0 SNAPSHOT_FAILED=0 OUT_WRITTEN=0
 [ "$ACCESS" != edit ] || take_lock
 if [ "$IN_GIT" = 1 ]; then
-  GUARD=$(git_guard)
-  BEFORE=$(snapshot) || die "cannot snapshot the repo"
+  CONFIG_GUARD=$(config_guard)
+  HOOKS_GUARD=$(hooks_guard)
+  if ! BEFORE=$(snapshot); then
+    why=$(head -n 1 "$WORK/snapshot.err" 2>/dev/null)
+    die "cannot snapshot the repo" ${why:+"$why"}
+  fi
 fi
 [ "$MODE" = task ] || prepare_diff
 build_prompt
 run_agy
 if [ "$IN_GIT" = 1 ]; then
   # Checked on both sides of the snapshot: a config planted in between must not go unnoticed.
-  if [ "$(git_guard)" != "$GUARD" ]; then
+  if [ "$(config_guard)" != "$CONFIG_GUARD" ]; then
     GIT_TAMPERED=1
   else
     AFTER=$(snapshot) || SNAPSHOT_FAILED=1
-    if [ "$(git_guard)" != "$GUARD" ]; then
+    if [ "$(config_guard)" != "$CONFIG_GUARD" ]; then
       GIT_TAMPERED=1
     elif [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ]; then
       CHANGES=$(sgit -c core.quotePath=false diff --no-renames --no-ext-diff --name-status "$BEFORE" "$AFTER")
     fi
+    [ "$(hooks_guard)" = "$HOOKS_GUARD" ] || HOOKS_CHANGED=1
   fi
 fi
 classify
@@ -397,3 +477,4 @@ if [ "$STATUS" = ok ] && [ -n "$OUT_FILE" ]; then
   fi
 fi
 report
+}

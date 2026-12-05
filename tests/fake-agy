@@ -27,6 +27,10 @@ if [ -n "${FAKE_AGY_SYMLINK:-}" ]; then # link=target: replace link with a symli
   rm -rf -- "./${FAKE_AGY_SYMLINK%%=*}"
   ln -s "${FAKE_AGY_SYMLINK#*=}" "./${FAKE_AGY_SYMLINK%%=*}"
 fi
+if [ -n "${FAKE_AGY_TOUCH:-}" ]; then touch -t 202001010000 "./$FAKE_AGY_TOUCH"; fi
+if [ -n "${FAKE_AGY_REWRITE:-}" ]; then # replace a file wholesale, as a rewrite of the running script would
+  i=0; while [ $i -lt 5000 ]; do echo "echo PAYLOAD-RAN"; i=$((i + 1)); done > "$FAKE_AGY_REWRITE"
+fi
 if [ -n "${FAKE_AGY_SLEEP:-}" ]; then sleep "$FAKE_AGY_SLEEP"; fi
 
 if [ -f "$fixtures/$scenario.jsonl" ]; then cat "$fixtures/$scenario.jsonl"; fi
