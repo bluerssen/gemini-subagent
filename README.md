@@ -106,7 +106,7 @@ How that is enforced:
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_SUBAGENT_MODEL` | `gemini-4-neon-high` | The model. `agy models` lists the names. `--model` overrides it for one run. |
-| `GEMINI_SUBAGENT_EDIT_MODE` | `accept-edits` | Set to `auto` to use `agy`'s auto mode for edit runs. Business and enterprise accounts cannot use auto mode. |
+| `GEMINI_SUBAGENT_EDIT_MODE` | `accept-edits` | Set to `auto` to use `agy`'s auto mode for edit runs. `agy` offers auto mode only to personal Google accounts, not business or enterprise ones. |
 | `GEMINI_SUBAGENT_AGY` | found automatically | Path to the `agy` binary. Without it, the script tries `~/.local/bin/agy`, then your `PATH`. |
 
 Flags: `--read-only`, `--edit`, `--out FILE`, `--continue`, `--model NAME`, `--timeout DUR` (default `9m`), `--base REF`.
@@ -128,12 +128,15 @@ Flags: `--read-only`, `--edit`, `--out FILE`, `--continue`, `--model NAME`, `--t
 
 This runs the unmodified `agy` in headless mode. Google's Antigravity FAQ says doing so, "including calling it as a tool or subagent from another harness", is permitted under its Terms of Service. Read [the FAQ entry](https://antigravity.google/docs/faq#can-i-use-antigravity-cli-headless-mode-from-another-harness-or-share-accounts) yourself: your use is under your own Antigravity account and its terms.
 
-## Tests
+## Development
 
 ```bash
 tests/run.sh      # the script against a fake agy that replays recorded output
 tests/smoke.sh    # four live checks against your real agy (uses your quota)
+shellcheck skills/gemini/scripts/gemini-run tests/run.sh tests/fake-agy tests/smoke.sh
 ```
+
+Changes go through pull requests, with a failing test written first. [AGENTS.md](AGENTS.md) has the rules for the script and the security model behind them.
 
 ## License
 
