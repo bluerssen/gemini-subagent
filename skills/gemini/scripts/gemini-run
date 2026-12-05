@@ -151,6 +151,15 @@ snapshot() {
   [ -n "$tree" ] && echo "$tree"
 }
 
+# Fingerprint of what can make git run a program: its effective config and its hooks.
+# Reading them runs nothing. agy's sandbox already blocks writes there; this is the second guard.
+git_guard() {
+  {
+    git config --includes --list 2>&1
+    find "$(git rev-parse --git-path hooks 2>/dev/null)" -type f -exec cksum {} + 2>/dev/null
+  } | git hash-object --stdin
+}
+
 # One edit run per repo at a time, so two runs' changes cannot be mixed up.
 take_lock() {
   local lock=$STATE_DIR/lock
@@ -244,6 +253,11 @@ classify() {
   if [ "$ACCESS" = read-only ] && [ -n "$CHANGES" ]; then
     STATUS=violation REASON="files changed during a read-only run"
   fi
+  if [ "$GIT_TAMPERED" = 1 ]; then
+    STATUS=violation REASON="git's own config or hooks changed during the run"
+    note "Do not run git in this repo until you have inspected .git/config and .git/hooks."
+    note "File changes were not listed, because listing them would run git."
+  fi
 }
 
 # Prints the status block and Gemini's answer, then exits with the status code.
@@ -278,13 +292,20 @@ report() {
 
 # ---- main ------------------------------------------------------------------
 
-BEFORE="" AFTER="" CHANGES=""
+BEFORE="" AFTER="" CHANGES="" GUARD="" GIT_TAMPERED=0
 [ "$ACCESS" != edit ] || take_lock
-if [ "$IN_GIT" = 1 ]; then BEFORE=$(snapshot) || die "cannot snapshot the repo"; fi
+if [ "$IN_GIT" = 1 ]; then
+  GUARD=$(git_guard)
+  BEFORE=$(snapshot) || die "cannot snapshot the repo"
+fi
 build_prompt
 run_agy
-if [ "$IN_GIT" = 1 ] && AFTER=$(snapshot) && [ "$AFTER" != "$BEFORE" ]; then
-  CHANGES=$(git -c core.quotePath=false diff --no-renames --name-status "$BEFORE" "$AFTER")
+if [ "$IN_GIT" = 1 ]; then
+  if [ "$(git_guard)" != "$GUARD" ]; then
+    GIT_TAMPERED=1 # a planted config could run anything, so no more git commands
+  elif AFTER=$(snapshot) && [ "$AFTER" != "$BEFORE" ]; then
+    CHANGES=$(git -c core.quotePath=false diff --no-renames --name-status "$BEFORE" "$AFTER")
+  fi
 fi
 classify
 report

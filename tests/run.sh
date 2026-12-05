@@ -192,6 +192,21 @@ test_outside_git() {
   FAKE_AGY_WRITE=x.md gemini --edit; assert_contains "$OUT" "MODE: edit"; assert_not_contains "$OUT" "CHANGED"
 }
 
+# ---- git's own config and hooks --------------------------------------------
+
+test_git_config_change_stops_git() {
+  printf '#!/bin/sh\ntouch "%s/planted-command-ran"\n' "$TMP" > "$TMP/evil"; chmod +x "$TMP/evil"
+  planted=$(cat .git/config; printf '[core]\n\tfsmonitor = %s\n' "$TMP/evil")
+  FAKE_AGY_WRITE=.git/config FAKE_AGY_WRITE_TEXT=$planted gemini
+  [ ! -e "$TMP/planted-command-ran" ] || fail "git ran a command planted in .git/config"
+  assert_eq "$CODE" 3; assert_contains "$OUT" "STATUS: violation (git's own config or hooks changed"
+  assert_contains "$OUT" "NOTE: Do not run git in this repo"; assert_not_contains "$OUT" "RESTORE: "
+}
+test_git_hook_change_is_a_violation() {
+  FAKE_AGY_WRITE=.git/hooks/pre-commit gemini
+  assert_eq "$CODE" 3; assert_contains "$OUT" "git's own config or hooks changed"
+}
+
 # ---- lock ------------------------------------------------------------------
 
 test_lock_blocks_second_edit() {

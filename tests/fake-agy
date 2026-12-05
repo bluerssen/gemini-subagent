@@ -21,7 +21,7 @@ printf '%s' "${GEMINI_SUBAGENT_ACTIVE:-}" > "$log/active"
 
 if [ -n "${FAKE_AGY_WRITE:-}" ]; then
   mkdir -p -- "$(dirname -- "$FAKE_AGY_WRITE")"
-  echo "gemini was here" > "./$FAKE_AGY_WRITE"
+  printf '%s\n' "${FAKE_AGY_WRITE_TEXT:-gemini was here}" > "./$FAKE_AGY_WRITE"
 fi
 if [ -n "${FAKE_AGY_SLEEP:-}" ]; then sleep "$FAKE_AGY_SLEEP"; fi
 
