@@ -405,6 +405,24 @@ test_edit_refused_when_skill_file_is_a_link_into_the_repo() {
   RUN=$TMP/copy/scripts/gemini-run gemini
   assert_eq "$CODE" 1; assert_contains "$OUT" "inside this repo"; assert_eq "$(agy_calls)" 0
 }
+test_edit_refused_when_the_link_it_was_started_from_is_inside_repo() {
+  cp -R "$ROOT/skills/gemini" "$TMP/copy"; ln -s "$TMP/copy/scripts/gemini-run" "$REPO/run-gemini"
+  RUN=$REPO/run-gemini gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "inside this repo"; assert_eq "$(agy_calls)" 0
+}
+test_edit_refused_when_skill_file_beside_the_link_points_into_repo() {
+  cp -R "$ROOT/skills/gemini" "$TMP/copy"; cp "$TMP/copy/SKILL.md" skill-in-repo.md
+  mkdir -p "$TMP/outer/scripts"; ln -s "$TMP/copy/scripts/gemini-run" "$TMP/outer/scripts/gemini-run"
+  ln -s "$REPO/skill-in-repo.md" "$TMP/outer/SKILL.md"
+  RUN=$TMP/outer/scripts/gemini-run gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "inside this repo"; assert_eq "$(agy_calls)" 0
+}
+test_edit_refused_when_a_skill_path_cannot_be_resolved() {
+  cp -R "$ROOT/skills/gemini" "$TMP/copy"; rm "$TMP/copy/SKILL.md"; ln -s SKILL.md "$TMP/copy/SKILL.md" # a link to itself
+  RUN=$TMP/copy/scripts/gemini-run gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "cannot tell where"; assert_eq "$(agy_calls)" 0
+  RUN=$TMP/copy/scripts/gemini-run gemini --read-only; assert_eq "$CODE" 0
+}
 test_edit_refused_when_state_is_inside_repo() {
   XDG_STATE_HOME=$REPO/.state gemini; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0
 }

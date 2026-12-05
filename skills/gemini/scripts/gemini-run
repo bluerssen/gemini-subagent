@@ -71,16 +71,27 @@ if [ "${1:-}" = --restore ]; then
 fi
 
 # real_path FILE: where the file really is, following links on the file and on its folders.
+# It fails when it cannot tell, so the caller can refuse.
 real_path() {
-  local f=$1 link n=0
-  while [ -L "$f" ] && [ $n -lt 20 ]; do
-    link=$(readlink "$f")
+  local f=$1 link dir n=0
+  while [ -L "$f" ]; do
+    [ $n -lt 20 ] || return 1
+    link=$(readlink "$f") || return 1
     case "$link" in /*) f=$link ;; *) f=$(dirname -- "$f")/$link ;; esac
     n=$((n + 1))
   done
-  printf '%s/%s' "$(cd "$(dirname -- "$f")" 2>/dev/null && pwd -P)" "$(basename -- "$f")"
+  dir=$(cd "$(dirname -- "$f")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "$dir" "$(basename -- "$f")"
 }
-SELF=$(real_path "$0")
+SELF=$(real_path "$0") || SELF=""
+# Every place this skill's code or instructions can be read from: the script and SKILL.md, both
+# where the skill was started from and where its links lead. One per line, "?" if unknown.
+SKILL_FILES=$(
+  echo "${SELF:-?}"
+  dir=$(cd "$(dirname -- "$0")" 2>/dev/null && pwd -P) && echo "$dir/$(basename -- "$0")" || echo "?"
+  real_path "$(dirname -- "$0")/../SKILL.md" || echo "?"
+  if [ -n "$SELF" ]; then real_path "$(dirname -- "$SELF")/../SKILL.md" || echo "?"; fi
+)
 
 # ---- arguments -------------------------------------------------------------
 
@@ -166,13 +177,17 @@ fi
 # An edit run can write anywhere in the workspace. If this skill or its state lived there,
 # Gemini could rewrite what the next run executes or trusts.
 if [ "$ACCESS" = edit ]; then
-  for f in "$SELF" "$(real_path "$(dirname -- "$SELF")/../SKILL.md")"; do
-    case "$f" in "$WORKSPACE"/*)
-      die "this skill's own files are inside this repo" \
-        "An edit run could rewrite them. Pass --read-only, or install the skill outside the repo."
-      ;;
+  while IFS= read -r f; do
+    case "$f" in
+      "?") die "cannot tell where this skill's own files are" "Pass --read-only, or reinstall the skill." ;;
+      "$WORKSPACE"/*)
+        die "this skill's own files are inside this repo" \
+          "An edit run could rewrite them. Pass --read-only, or install the skill outside the repo."
+        ;;
     esac
-  done
+  done <<EOF
+$SKILL_FILES
+EOF
   case "$STATE_ROOT/" in "$WORKSPACE"/*)
     die "the state folder is inside this repo" "Point XDG_STATE_HOME outside the repo, or pass --read-only."
     ;;
@@ -427,7 +442,7 @@ report() {
   if [ -n "$CHANGES" ]; then
     echo "CHANGED: $(printf '%s\n' "$CHANGES" | wc -l | tr -d ' ') file(s)"
     printf '%s\n' "$CHANGES" | sed -e 's/^/  /' -e "s/$(printf '\t')/ /"
-    printf 'RESTORE: %q --restore %q %s %s\n' "$SELF" "$WORKSPACE" "$AFTER" "$BEFORE"
+    printf 'RESTORE: %q --restore %q %s %s\n' "${SELF:-$0}" "$WORKSPACE" "$AFTER" "$BEFORE"
   fi
   if [ "$STATUS" != ok ]; then
     KEEP_WORK=1
