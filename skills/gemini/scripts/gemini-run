@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# gemini-run: hand a brief (stdin) to Gemini through the Antigravity CLI (agy),
+# then print a checked status block followed by Gemini's answer.
+# Runs on bash 3.2 (macOS). Needs jq, git and a signed-in agy.
+set -u
+
+USAGE='usage: gemini-run [task|review|challenge] [--read-only|--edit] [--model NAME] [--continue] [--out FILE] [--timeout DUR] [--base REF] < brief'
+
+WORK=""
+KEEP_WORK=0
+trap '[ -z "$WORK" ] || [ "$KEEP_WORK" = 1 ] || rm -rf "$WORK"' EXIT
+
+# die REASON [NOTE…]: a failure before any paid call.
+die() {
+  local reason=$1 n
+  shift
+  echo "STATUS: failed ($reason)"
+  for n in "$@"; do echo "NOTE: $n"; done
+  exit 1
+}
+
+# Sets AGY to the first candidate that answers --version.
+find_agy() {
+  local c
+  if [ -n "${GEMINI_SUBAGENT_AGY:-}" ]; then
+    set -- "$GEMINI_SUBAGENT_AGY"
+  else
+    set -- "$HOME/.local/bin/agy" "$(command -v agy || true)"
+  fi
+  for c in "$@"; do
+    if [ -n "$c" ] && "$c" --version >/dev/null 2>&1; then AGY=$c; return 0; fi
+  done
+  return 1
+}
+
+# ---- arguments -------------------------------------------------------------
+
+MODE=task
+ACCESS=""
+MODEL=${GEMINI_SUBAGENT_MODEL:-gemini-4-neon-high}
+TIMEOUT=9m
+OUT_FILE=""
+CONTINUE=0
+BASE=""
+
+case "${1:-}" in task | review | challenge) MODE=$1; shift ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --read-only) ACCESS=read-only ;;
+    --edit) ACCESS=edit ;;
+    --continue) CONTINUE=1 ;;
+    --model | --out | --timeout | --base)
+      [ $# -ge 2 ] || die "$1 needs a value" "$USAGE"
+      case "$1" in
+        --model) MODEL=$2 ;;
+        --out) OUT_FILE=$2 ;;
+        --timeout) TIMEOUT=$2 ;;
+        --base) BASE=$2 ;;
+      esac
+      shift ;;
+    *) die "unknown option $1" "$USAGE" ;;
+  esac
+  shift
+done
+[ "$MODE" = task ] || [ "$ACCESS" != edit ] || die "$MODE is always read-only" "$USAGE"
+
+# ---- preflight -------------------------------------------------------------
+
+[ -z "${GEMINI_SUBAGENT_ACTIVE:-}" ] || die "already running inside a Gemini run" "Gemini cannot hand work to itself."
+command -v jq >/dev/null || die "jq not found" "Install jq, then retry."
+find_agy || die "agy not found or not working" \
+  "Install the Antigravity CLI and sign in: https://antigravity.google/docs/getting-started" \
+  "Or set GEMINI_SUBAGENT_AGY to the agy binary."
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/gemini-run.XXXXXX")
+if [ -t 0 ]; then : > "$WORK/brief.txt"; else cat > "$WORK/brief.txt"; fi
+[ -s "$WORK/brief.txt" ] || [ "$MODE" != task ] || die "no brief on stdin" "$USAGE"

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Stand-in for agy in tests: replays a recorded fixture and records how it was called.
+set -u
+fixtures=${FAKE_AGY_FIXTURES:?}
+scenario=${FAKE_AGY_SCENARIO:-ok}
+
+case "${1:-}" in
+  --version)
+    if [ "$scenario" = standin ]; then echo "Error: agy not found in PATH"; exit 1; fi
+    echo "agy 9.9.9-fake"; exit 0 ;;
+  models)
+    echo "Fetching available models..." >&2; cat "$fixtures/models.txt"; exit 0 ;;
+esac
+
+log=${FAKE_AGY_LOG:?}
+mkdir -p "$log"
+echo call >> "$log/calls"
+printf '%s\n' "$@" > "$log/argv"
+cat > "$log/stdin"
+printf '%s' "${GEMINI_SUBAGENT_ACTIVE:-}" > "$log/active"
+
+if [ -n "${FAKE_AGY_WRITE:-}" ]; then
+  mkdir -p -- "$(dirname -- "$FAKE_AGY_WRITE")"
+  echo "gemini was here" > "./$FAKE_AGY_WRITE"
+fi
+if [ -n "${FAKE_AGY_SLEEP:-}" ]; then sleep "$FAKE_AGY_SLEEP"; fi
+
+if [ -f "$fixtures/$scenario.jsonl" ]; then cat "$fixtures/$scenario.jsonl"; fi
+if [ -f "$fixtures/$scenario.stderr" ]; then cat "$fixtures/$scenario.stderr" >&2; fi
+exit "$(cat "$fixtures/$scenario.exit" 2>/dev/null || echo 0)"
