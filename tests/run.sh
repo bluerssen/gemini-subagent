@@ -348,6 +348,29 @@ test_diff_markers_cannot_be_spoofed() {
   assert_eq "$(tail -n 1 <<<"$p")" "$end"
 }
 
+# ---- skill and packaging ---------------------------------------------------
+
+test_skill_md_contract() {
+  f=$ROOT/skills/gemini/SKILL.md
+  [ "$(wc -l < "$f")" -lt 150 ] || fail "SKILL.md is 150 lines or more"
+  assert_eq "$(sed -n 2p "$f")" "name: gemini"
+  for s in "scripts/gemini-run" "--read-only" "--out" "--continue" "STATUS:" "Recommendation:" "RESTORE"; do
+    assert_contains "$(cat "$f")" "$s"
+  done
+  # The skill must never teach a host to switch agy's permission checks off.
+  assert_eq "$(grep -c -- '--dangerously-skip-permissions' "$f")" 1
+  assert_contains "$(grep -- '--dangerously-skip-permissions' "$f")" "Never"
+}
+test_manifests_valid() {
+  jq -e '.name == "gemini-subagent" and .license == "MIT"' "$ROOT/.claude-plugin/plugin.json" > /dev/null
+  jq -e '.plugins[0].source == "./" and .plugins[0].name == "gemini-subagent"' "$ROOT/.claude-plugin/marketplace.json" > /dev/null
+}
+test_readme_matches_script() {
+  for v in GEMINI_SUBAGENT_AGY GEMINI_SUBAGENT_MODEL GEMINI_SUBAGENT_EDIT_MODE gemini-4-neon-high; do
+    assert_contains "$(cat "$ROOT/README.md")" "$v"; assert_contains "$(cat "$RUN")" "$v"
+  done
+}
+
 # ---- runner ----------------------------------------------------------------
 
 run_test() (

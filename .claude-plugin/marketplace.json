@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "gemini-subagent",
+  "description": "Hand any task to Google's Gemini through the Antigravity CLI (agy), from Claude Code or Codex.",
+  "owner": { "name": "Brian Luerssen", "url": "https://github.com/bluerssen" },
+  "plugins": [
+    {
+      "name": "gemini-subagent",
+      "description": "Hand any task to Google's Gemini through the Antigravity CLI (agy), from Claude Code or Codex.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

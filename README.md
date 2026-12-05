@@ -1,0 +1,133 @@
+# gemini-subagent
+
+Hand any task to Google's Gemini from inside Claude Code or Codex.
+
+It is one skill, `/gemini`, and one bash script. Your agent writes a brief, the script runs Gemini through Google's Antigravity CLI (`agy`), and your agent checks what comes back. Use it to have Gemini draft or rewrite prose, edit files, review a diff, or give a second opinion.
+
+```
+/gemini rewrite the README intro so it is half as long
+/gemini review
+/gemini challenge focus on the retry logic
+```
+
+## Before you install
+
+You need a working, signed-in `agy`. Set it up the way [Google documents](https://antigravity.google/docs/getting-started), and check that `agy --version` works. This repo does no install or sign-in of its own.
+
+You also need `git` and `jq`. It runs on macOS and Linux.
+
+## Install
+
+**As a personal skill.** This gives you the short `/gemini` command.
+
+```bash
+git clone https://github.com/bluerssen/gemini-subagent ~/gemini-subagent
+ln -s ~/gemini-subagent/skills/gemini ~/.claude/skills/gemini   # Claude Code
+ln -s ~/gemini-subagent/skills/gemini ~/.codex/skills/gemini    # Codex
+```
+
+**As a Claude Code plugin.** The command is then `/gemini-subagent:gemini`.
+
+```
+/plugin marketplace add bluerssen/gemini-subagent
+/plugin install gemini-subagent@gemini-subagent
+```
+
+**As a Codex plugin.**
+
+```bash
+codex plugin marketplace add bluerssen/gemini-subagent
+codex plugin add gemini-subagent
+```
+
+## How it works
+
+1. Your agent writes a brief that stands on its own, because Gemini sees none of your conversation.
+2. `gemini-run` wraps the brief in a short preamble and runs `agy` headless.
+3. The script prints a status block, then Gemini's answer word for word.
+4. Your agent reads the status, checks the work, and tells you what it recommends.
+
+You can also run the script yourself:
+
+```bash
+S=~/gemini-subagent/skills/gemini/scripts
+
+echo "Rewrite docs/intro.md to be half as long. Keep every fact." | $S/gemini-run
+echo "Write a two-line product description for a bakery." | $S/gemini-run --read-only --out draft.md
+$S/gemini-run review < /dev/null
+echo "Now make it funnier." | $S/gemini-run --continue --read-only
+```
+
+A run reports like this:
+
+```
+STATUS: ok
+MODEL: gemini-4-neon-high
+MODE: edit (accept-edits)
+DURATION: 41s
+TOKENS: 18204
+CONVERSATION: 2fbf766f-f79e-42d7-b664-2b50bdff096d
+CHANGED: 1 file(s)
+  M docs/intro.md
+RESTORE: /path/to/gemini-run --restore /path/to/repo 1852845… 05d3d51…
+--- response ---
+Shortened docs/intro.md from 14 lines to 7.
+```
+
+| Status | Exit code | Meaning |
+|---|---|---|
+| `ok` | 0 | Gemini finished and answered. |
+| `failed` | 1 | `agy` did not run: not installed, not signed in, or an unknown model. |
+| `incomplete` | 2 | It timed out, gave no answer, or needed a tool it was refused. |
+| `violation` | 3 | Files changed during a read-only run, or git's own config or hooks changed. |
+
+## What Gemini can and cannot do
+
+| Run | Gemini can | Gemini cannot |
+|---|---|---|
+| Edit (the default inside a git repo when you ask for Gemini) | Change files inside the repo. Run commands in `agy`'s OS sandbox. | Touch anything outside the repo. Use the network from a command. Write inside `.git`. |
+| Read-only (`--read-only`, `review`, `challenge`, and every run your agent starts on its own) | Read files. | Write any file. Run any command. |
+| Outside a git repo | Read-only, unless you pass `--edit`. | |
+
+How that is enforced:
+
+- **Read-only is a hard block.** The script passes `agy` per-run deny rules for all writes and all commands. They are never saved to your `agy` settings.
+- **Edit runs are scoped by `agy` itself.** The script uses `agy`'s accept-edits mode with its sandbox. It never uses `--dangerously-skip-permissions`.
+- **You see exactly what changed.** The script records the working tree before and after each run and lists the difference under `CHANGED:`. The `RESTORE:` command undoes exactly that, and nothing runs it for you.
+- **A refusal is never reported as success.** `agy` exits 0 when it refuses a tool, so the script reads the result itself.
+- **The script's own git calls cannot be turned against you.** They switch off every filter, hook and fsmonitor your git config names, and the script stops if git's config or hooks changed during a run.
+
+## Settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_SUBAGENT_MODEL` | `gemini-4-neon-high` | The model. `agy models` lists the names. `--model` overrides it for one run. |
+| `GEMINI_SUBAGENT_EDIT_MODE` | `accept-edits` | Set to `auto` to use `agy`'s auto mode for edit runs. Business and enterprise accounts cannot use auto mode. |
+| `GEMINI_SUBAGENT_AGY` | found automatically | Path to the `agy` binary. Without it, the script tries `~/.local/bin/agy`, then your `PATH`. |
+
+Flags: `--read-only`, `--edit`, `--out FILE`, `--continue`, `--model NAME`, `--timeout DUR` (default `9m`), `--base REF`.
+
+## Known limits
+
+- **Read-only runs cannot run any command,** not even a harmless one like `git log`. Put what Gemini needs in the brief.
+- **Commands in an edit run have no network.** If Gemini tries something the sandbox does not allow, `agy` ends the turn and the run is `incomplete`.
+- **Files ignored by git are not tracked.** A change to `.env` would not show under `CHANGED:`. `agy`'s sandbox blocks commands from sensitive paths, and this script adds nothing to that.
+- **`RESTORE:` is wrong for files behind a git filter** such as Git LFS. The script reads and writes them unfiltered, so restore those with git itself.
+- **Do not edit files during a read-only run.** The script cannot tell your change from Gemini's and reports a `violation`.
+- **Gemini follows your repo's `AGENTS.md`,** because `agy` reads it.
+- **One edit run per repo at a time.**
+
+## Terms
+
+This runs the unmodified `agy` in headless mode. Google's Antigravity FAQ says doing so, "including calling it as a tool or subagent from another harness", is permitted under its Terms of Service. Read [the FAQ entry](https://antigravity.google/docs/faq#can-i-use-antigravity-cli-headless-mode-from-another-harness-or-share-accounts) yourself: your use is under your own Antigravity account and its terms.
+
+## Tests
+
+```bash
+tests/run.sh      # the script against a fake agy that replays recorded output
+tests/smoke.sh    # four live checks against your real agy (uses your quota)
+```
+
+## License
+
+MIT

@@ -1,0 +1,81 @@
+---
+name: gemini
+description: Hand a task to Google's Gemini (Gemini 4 Neon, through the Antigravity CLI) and get the result back. Use when the user says /gemini, "ask Gemini", or "have Gemini write, draft, rewrite or review" something, wants a second opinion from another model, or prefers Gemini for writing.
+---
+
+# Gemini as a subagent
+
+You, the host, hand a task to Gemini through `scripts/gemini-run` in this skill's folder, then check what comes back. Gemini is a different model and sees none of your conversation. It is often the better writer, and its opinion is not your own.
+
+## When to use it
+
+- The user asks for Gemini by name: `/gemini <task>`, "ask Gemini", "have Gemini draft this".
+- The user has said they prefer Gemini for a kind of work, such as writing copy, and this is that kind of work.
+- You want an outside opinion on a plan, a diff or an answer.
+
+**If the user did not ask for Gemini by name in this request, always pass `--read-only`.** Gemini then cannot change a file or run a command. Add `--out FILE` so a draft lands in a file without you retyping it.
+
+## 1. Write the brief
+
+Write a brief that stands on its own and save it to a temp file:
+
+- The goal, and what done looks like.
+- Who it is for, the format and the length.
+- The files to read, by path.
+- What must not change, and what to leave out.
+
+For writing, add:
+
+- Paths to one to three existing pieces whose voice to match.
+- Every fact the piece needs: names, numbers, dates, links. Gemini cannot know them and must not invent them.
+
+## 2. Run it
+
+```
+<this skill's folder>/scripts/gemini-run [task|review|challenge] [flags] < brief.md
+```
+
+| The user wants | Run |
+|---|---|
+| A task done, with files edited (`/gemini <task>`) | `gemini-run < brief.md` |
+| A draft or rewrite saved to a file | `gemini-run --read-only --out draft.md < brief.md` |
+| A question answered | `gemini-run --read-only < brief.md` |
+| The current changes reviewed (`/gemini review [focus]`) | `gemini-run review < focus.md` |
+| The current changes attacked (`/gemini challenge [focus]`) | `gemini-run challenge < focus.md` |
+| A follow-up to the last Gemini run in this repo | add `--continue` |
+
+Flags:
+
+- `--read-only`: Gemini can read files but cannot write or run commands. `review` and `challenge` are always read-only.
+- `--edit`: allow edits outside a git repo. Inside a repo, editing is already the default.
+- `--out FILE`: save Gemini's answer to a new file, byte for byte. The file must not exist yet.
+- `--continue`: resume the conversation this skill last had in this repo.
+- `--model NAME`: the default is `gemini-4-neon-high`. `agy models` lists the names.
+- `--timeout DUR`: the default is `9m`.
+- `--base REF`: what `review` and `challenge` compare against. The default is the repo's main branch.
+
+Things to know:
+
+- **Edit runs.** Gemini can change files inside the repo and run commands in a sandbox with no network. It cannot touch anything outside the repo. Only one edit run per repo can be active.
+- **Review and challenge.** The brief is optional: a focus such as "error handling only". The script adds the diff itself, covering this branch's commits, uncommitted changes and new files.
+- **Time.** A run can take minutes. Give the command a timeout a little longer than `--timeout`, so 10 minutes for the default. For longer work, raise `--timeout` and run the command in the background if you can. If your shell cannot wait that long, pass a shorter `--timeout`.
+- **While it runs.** Do not edit files in the repo during a read-only run, or it reports a false `violation`.
+- **Refusals.** Never add `--dangerously-skip-permissions` or change `agy`'s settings to get past a refusal.
+
+## 3. Check the result
+
+The first line is `STATUS:`. Only `ok` means the work is done.
+
+| Status | Meaning | What to do |
+|---|---|---|
+| `ok` | Gemini finished and answered. | Check the work, below. |
+| `incomplete` | It timed out, gave no answer, or needed a tool it was refused. | Read the `NOTE:` lines. Narrow the brief or raise `--timeout`, then run again. If the refused step needs the network or a file outside the repo, do that step yourself. |
+| `failed` | `agy` did not run: not installed, not signed in, or an unknown model. | Tell the user what the `NOTE:` lines say. Do not retry unchanged. |
+| `violation` | Files changed during a read-only run, or git's own config or hooks changed. | Stop. Show the user the `CHANGED:` list and offer the `RESTORE:` command. If a note says not to run git, do not run git. |
+
+Then:
+
+1. **Show Gemini's answer unchanged.** It follows `--- response ---`, or it is in the `OUT:` file. Do not replace it with a summary.
+2. **After an edit run, read every file under `CHANGED:`.** The `RESTORE:` line is a command that undoes exactly those changes. Offer it if the work is wrong, and never run it without asking.
+3. **Check facts and fit.** Compare names, numbers and claims with the brief and the code. Gemini can be confidently wrong. Fix small things yourself, or send a follow-up with `--continue`.
+4. **End with one line:** `Recommendation: <what to do next> because <the finding that matters most>`.

@@ -1,0 +1,9 @@
+{
+  "name": "gemini-subagent",
+  "version": "0.1.0",
+  "description": "Hand any task to Google's Gemini through the Antigravity CLI (agy), from Claude Code or Codex.",
+  "author": { "name": "Brian Luerssen" },
+  "license": "MIT",
+  "repository": "https://github.com/bluerssen/gemini-subagent",
+  "keywords": ["gemini", "antigravity", "agy", "subagent", "skill"]
+}
