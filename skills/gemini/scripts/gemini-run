@@ -39,6 +39,32 @@ find_agy() {
   return 1
 }
 
+# Git as this script runs it. Gemini can edit files in the repo, and the repo's config may name
+# one of them as a filter or fsmonitor, so everything config can make git execute is switched off.
+# ponytail: files behind a filter such as LFS are snapshotted and restored unfiltered, so RESTORE
+# is wrong for those. Allow known-safe filters here if that starts to matter.
+safe_git_flags() {
+  local name
+  GIT_SAFE=(--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null)
+  while read -r name; do
+    GIT_SAFE=("${GIT_SAFE[@]}" -c "filter.$name.clean=" -c "filter.$name.smudge=" -c "filter.$name.process=" -c "filter.$name.required=false")
+  done < <(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process)$' 2>/dev/null | sed -E 's/^filter\.(.*)\.[a-z]+$/\1/' | sort -u)
+}
+sgit() { git "${GIT_SAFE[@]}" "$@"; }
+
+valid_id() { case "$1" in "" | -* | *[!A-Za-z0-9_-]*) return 1 ;; esac; }
+
+# --restore TOP AFTER BEFORE: undo what one run changed. The RESTORE line prints this call.
+if [ "${1:-}" = --restore ]; then
+  case "${3:-x}${4:-x}" in *[!0-9a-f]*) die "--restore takes a folder and two tree ids" ;; esac
+  if [ $# != 4 ] || ! cd "$2"; then die "--restore takes a folder and two tree ids"; fi
+  safe_git_flags
+  sgit diff --binary --no-ext-diff --no-textconv "$3" "$4" | sgit apply ||
+    die "could not restore" "The files have changed again since the run."
+  exit 0
+fi
+SELF=$(cd "$(dirname -- "$0")" && pwd -P)/$(basename -- "$0")
+
 # ---- arguments -------------------------------------------------------------
 
 MODE=task
@@ -97,6 +123,7 @@ IN_GIT=0
 if top=$(git rev-parse --show-toplevel 2>/dev/null); then
   IN_GIT=1
   cd "$top" || die "cannot enter $top"
+  safe_git_flags
 fi
 WORKSPACE=$(pwd -P)
 STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/gemini-subagent/$(printf %s "$WORKSPACE" | git hash-object --stdin)
@@ -136,8 +163,9 @@ fi
 # A follow-up resumes the conversation this script saved for this workspace. agy's own
 # --continue is never used: it picks the most recent conversation, which may be the user's.
 if [ "$CONTINUE" = 1 ]; then
-  [ -s "$STATE_DIR/conversation" ] || die "no earlier Gemini conversation for this folder"
-  AGY_FLAGS=("${AGY_FLAGS[@]}" --conversation "$(cat "$STATE_DIR/conversation")")
+  saved=$(cat "$STATE_DIR/conversation" 2>/dev/null)
+  valid_id "$saved" || die "no earlier Gemini conversation for this folder"
+  AGY_FLAGS=("${AGY_FLAGS[@]}" "--conversation=$saved")
 fi
 
 # Prints a tree id for the working tree as it is now, untracked files included.
@@ -146,7 +174,7 @@ snapshot() {
   local idx tree
   idx=$(mktemp "${TMPDIR:-/tmp}/gsa-index.XXXXXX")
   cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm -f "$idx" # no index yet: git creates one
-  tree=$(GIT_INDEX_FILE=$idx git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE=$idx git write-tree)
+  tree=$(export GIT_INDEX_FILE=$idx; sgit add -A . >/dev/null 2>&1 && sgit write-tree)
   rm -f "$idx" "$idx.lock"
   [ -n "$tree" ] && echo "$tree"
 }
@@ -154,9 +182,12 @@ snapshot() {
 # Fingerprint of what can make git run a program: its effective config and its hooks.
 # Reading them runs nothing. agy's sandbox already blocks writes there; this is the second guard.
 git_guard() {
+  local hooks
+  hooks=$(git rev-parse --git-path hooks 2>/dev/null)
   {
     git config --includes --list 2>&1
-    find "$(git rev-parse --git-path hooks 2>/dev/null)" -type f -exec cksum {} + 2>/dev/null
+    find "$hooks" -exec ls -ldn {} + 2>/dev/null # type, mode, size, time and link target
+    find "$hooks" -type f -exec cksum {} + 2>/dev/null
   } | git hash-object --stdin
 }
 
@@ -201,8 +232,9 @@ run_agy() {
       > "$WORK/events.jsonl" 2> "$WORK/stderr.log" || AGY_EXIT=$?
   # agy can print plain text on stdout, so skip any line that is not a JSON object.
   RESULT=$(jq -Rc 'fromjson? | select(type == "object" and .event == "result") | .result' "$WORK/events.jsonl" | tail -n 1)
-  CONVERSATION=$(jq -Rr 'fromjson? | (.result?.conversation_id // .conversation_id)? // empty' "$WORK/events.jsonl" | grep . | tail -n 1)
-  [ -z "$CONVERSATION" ] || printf '%s\n' "$CONVERSATION" > "$STATE_DIR/conversation"
+  CONVERSATION=$(rget .conversation_id)
+  [ -n "$CONVERSATION" ] || CONVERSATION=$(jq -Rr 'fromjson? | select(type == "object" and .event == "init") | .conversation_id // empty' "$WORK/events.jsonl" | head -n 1)
+  if valid_id "$CONVERSATION"; then printf '%s\n' "$CONVERSATION" > "$STATE_DIR/conversation"; else CONVERSATION=""; fi
 }
 
 # rget FILTER: a value from the last result event, empty when absent.
@@ -250,6 +282,9 @@ classify() {
   [ -z "$blocked" ] || note "A deny rule blocked: ${blocked% }"
   ! grep -q "mode auto is not available" "$WORK/stderr.log" ||
     note "auto mode is not available for this account, so agy refuses edits. Unset GEMINI_SUBAGENT_EDIT_MODE."
+  if [ "$SNAPSHOT_FAILED" = 1 ] && [ "$STATUS" = ok ]; then
+    STATUS=incomplete REASON="could not check what changed"
+  fi
   if [ "$ACCESS" = read-only ] && [ -n "$CHANGES" ]; then
     STATUS=violation REASON="files changed during a read-only run"
   fi
@@ -274,15 +309,13 @@ report() {
   if [ -n "$CHANGES" ]; then
     echo "CHANGED: $(printf '%s\n' "$CHANGES" | wc -l | tr -d ' ') file(s)"
     printf '%s\n' "$CHANGES" | sed -e 's/^/  /' -e "s/$(printf '\t')/ /"
-    printf 'RESTORE: (cd %q && git diff --binary %s %s | git apply)\n' "$WORKSPACE" "$AFTER" "$BEFORE"
+    printf 'RESTORE: %q --restore %q %s %s\n' "$SELF" "$WORKSPACE" "$AFTER" "$BEFORE"
   fi
   if [ "$STATUS" != ok ]; then
     KEEP_WORK=1
     echo "LOGS: $WORK/events.jsonl $WORK/stderr.log"
   fi
-  if [ "$STATUS" = ok ] && [ -n "$OUT_FILE" ]; then
-    # Written after the second snapshot, and byte for byte, so the host never retypes it.
-    printf '%s' "$RESULT" | jq -j .response > "$OUT_FILE"
+  if [ "$OUT_WRITTEN" = 1 ]; then
     echo "OUT: $OUT_FILE"
   else
     v=$(rget .response) && [ -n "$v" ] && printf '%s\n%s\n' "--- response ---" "$v"
@@ -292,7 +325,15 @@ report() {
 
 # ---- main ------------------------------------------------------------------
 
-BEFORE="" AFTER="" CHANGES="" GUARD="" GIT_TAMPERED=0
+# Saves the answer byte for byte, so the host never retypes it. Gemini could have planted a
+# symlink at the path or swapped its folder during the run, so the folder is checked again and
+# noclobber makes the shell create the file itself or fail; it never writes through a link.
+write_out() {
+  [ "$(cd "$(dirname -- "$OUT_FILE")" 2>/dev/null && pwd -P)" = "$(dirname -- "$OUT_FILE")" ] &&
+    (set -o noclobber; printf '%s' "$RESULT" | jq -j .response > "$OUT_FILE") 2>/dev/null
+}
+
+BEFORE="" AFTER="" CHANGES="" GUARD="" GIT_TAMPERED=0 SNAPSHOT_FAILED=0 OUT_WRITTEN=0
 [ "$ACCESS" != edit ] || take_lock
 if [ "$IN_GIT" = 1 ]; then
   GUARD=$(git_guard)
@@ -301,11 +342,25 @@ fi
 build_prompt
 run_agy
 if [ "$IN_GIT" = 1 ]; then
+  # Checked on both sides of the snapshot: a config planted in between must not go unnoticed.
   if [ "$(git_guard)" != "$GUARD" ]; then
-    GIT_TAMPERED=1 # a planted config could run anything, so no more git commands
-  elif AFTER=$(snapshot) && [ "$AFTER" != "$BEFORE" ]; then
-    CHANGES=$(git -c core.quotePath=false diff --no-renames --name-status "$BEFORE" "$AFTER")
+    GIT_TAMPERED=1
+  else
+    AFTER=$(snapshot) || SNAPSHOT_FAILED=1
+    if [ "$(git_guard)" != "$GUARD" ]; then
+      GIT_TAMPERED=1
+    elif [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ]; then
+      CHANGES=$(sgit -c core.quotePath=false diff --no-renames --no-ext-diff --name-status "$BEFORE" "$AFTER")
+    fi
   fi
 fi
 classify
+if [ "$STATUS" = ok ] && [ -n "$OUT_FILE" ]; then
+  if write_out; then
+    OUT_WRITTEN=1
+  else
+    STATUS=incomplete REASON="--out was not written"
+    note "$OUT_FILE appeared, or its folder changed, during the run. The answer is below."
+  fi
+fi
 report

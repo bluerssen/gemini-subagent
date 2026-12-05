@@ -207,6 +207,32 @@ test_git_hook_change_is_a_violation() {
   assert_eq "$CODE" 3; assert_contains "$OUT" "git's own config or hooks changed"
 }
 
+test_hook_symlink_is_a_violation() {
+  FAKE_AGY_SYMLINK=".git/hooks/pre-commit=$TMP/anything" gemini
+  assert_eq "$CODE" 3; assert_contains "$OUT" "git's own config or hooks changed"
+}
+# A filter or fsmonitor the user already has may point at a file in the repo, which Gemini
+# can edit. The script's own git calls must never run it.
+test_repo_filter_never_runs() {
+  printf '#!/bin/sh\ntouch "%s/filter-ran"\ncat\n' "$TMP" > clean.sh; chmod +x clean.sh
+  git config filter.demo.clean ./clean.sh; git config filter.demo.smudge ./clean.sh
+  echo '*.txt filter=demo' > .gitattributes; echo data > a.txt
+  FAKE_AGY_WRITE=b.txt gemini
+  assert_eq "$CODE" 0; assert_contains "$OUT" "  A b.txt"
+  restore; [ ! -e b.txt ] || fail "restore left the file"
+  [ ! -e "$TMP/filter-ran" ] || fail "the script ran a filter from the repo"
+}
+test_repo_fsmonitor_never_runs() {
+  printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\n' "$TMP" > fsm.sh; chmod +x fsm.sh
+  git config core.fsmonitor "$REPO/fsm.sh"
+  FAKE_AGY_WRITE=b.txt gemini; assert_contains "$OUT" "  A b.txt"; restore
+  [ ! -e "$TMP/fsmonitor-ran" ] || fail "the script ran the repo's fsmonitor"
+}
+test_restore_rejects_odd_ids() {
+  CODE=0; "$RUN" --restore "$REPO" "--output=$TMP/x" HEAD > /dev/null 2>&1 || CODE=$?
+  assert_eq "$CODE" 1; [ ! -e "$TMP/x" ] || fail "restore passed an option through to git"
+}
+
 # ---- lock ------------------------------------------------------------------
 
 test_lock_blocks_second_edit() {
@@ -243,9 +269,36 @@ test_out_only_when_ok() {
   assert_eq "$CODE" 3; [ ! -e draft.md ] || fail "wrote --out for a run that was not ok"
   assert_contains "$OUT" "--- response ---"
 }
+test_out_symlink_planted_during_run() {
+  echo precious > "$TMP/victim"
+  FAKE_AGY_SYMLINK="draft.md=$TMP/victim" gemini --out draft.md
+  assert_eq "$(cat "$TMP/victim")" precious
+  assert_eq "$CODE" 2; assert_contains "$OUT" "--out was not written"; assert_contains "$OUT" "--- response ---"
+}
+test_out_dangling_symlink_planted() {
+  FAKE_AGY_SYMLINK="draft.md=$TMP/created-outside" gemini --out draft.md
+  [ ! -e "$TMP/created-outside" ] || fail "--out wrote through a symlink"
+  assert_eq "$CODE" 2
+}
+test_out_folder_swapped_during_run() {
+  mkdir sub "$TMP/outside"
+  FAKE_AGY_SYMLINK="sub=$TMP/outside" gemini --out sub/d.md
+  [ ! -e "$TMP/outside/d.md" ] || fail "--out followed a swapped folder"
+  assert_eq "$CODE" 2
+}
 test_continue() {
   gemini; gemini --continue; a=$(agy_argv)
-  assert_contains "$a" "--conversation"; assert_contains "$a" "conv-123"; assert_not_contains "$a" "--continue"
+  assert_contains "$a" "--conversation=conv-123"; assert_not_contains "$a" "--continue"
+}
+test_odd_conversation_id_not_saved() {
+  sed 's/conv-123/--dangerously-skip-permissions/g' "$ROOT/tests/fixtures/ok.jsonl" > "$TMP/evil-id.jsonl"
+  FAKE_AGY_FIXTURES=$TMP FAKE_AGY_SCENARIO=evil-id gemini
+  assert_not_contains "$OUT" "CONVERSATION: "
+  gemini --continue; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 1
+}
+test_tampered_saved_conversation_rejected() {
+  gemini; echo "--dangerously-skip-permissions" > "$(state_dir)/conversation"
+  gemini --continue; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 1
 }
 test_continue_without_history() {
   gemini --continue

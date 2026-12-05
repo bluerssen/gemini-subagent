@@ -23,6 +23,10 @@ if [ -n "${FAKE_AGY_WRITE:-}" ]; then
   mkdir -p -- "$(dirname -- "$FAKE_AGY_WRITE")"
   printf '%s\n' "${FAKE_AGY_WRITE_TEXT:-gemini was here}" > "./$FAKE_AGY_WRITE"
 fi
+if [ -n "${FAKE_AGY_SYMLINK:-}" ]; then # link=target: replace link with a symlink to target
+  rm -rf -- "./${FAKE_AGY_SYMLINK%%=*}"
+  ln -s "${FAKE_AGY_SYMLINK#*=}" "./${FAKE_AGY_SYMLINK%%=*}"
+fi
 if [ -n "${FAKE_AGY_SLEEP:-}" ]; then sleep "$FAKE_AGY_SLEEP"; fi
 
 if [ -f "$fixtures/$scenario.jsonl" ]; then cat "$fixtures/$scenario.jsonl"; fi
