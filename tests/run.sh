@@ -206,6 +206,41 @@ test_stale_lock_recovered() {
 }
 test_lock_released() { gemini; [ ! -e "$(state_dir)/lock" ] || fail "lock left behind"; }
 
+# ---- --out and --continue --------------------------------------------------
+
+test_out_writes_verbatim() {
+  gemini --read-only --out draft.md
+  assert_eq "$CODE" 0; assert_eq "$(cat draft.md)" "$(fixture_response ok)"
+  assert_eq "$(wc -c < draft.md | tr -d ' ')" 7 # "banana\n", byte for byte
+  assert_contains "$OUT" "OUT: $REPO/draft.md"; assert_not_contains "$OUT" "--- response ---"
+}
+test_out_relative_to_caller() {
+  mkdir sub; cd sub; gemini --read-only --out d.md
+  [ -f "$REPO/sub/d.md" ] || fail "--out landed in the wrong folder"
+}
+test_out_refuses_existing() {
+  echo keep > draft.md; gemini --out draft.md
+  assert_eq "$CODE" 1; assert_eq "$(cat draft.md)" keep; assert_eq "$(agy_calls)" 0
+}
+test_out_missing_folder() { gemini --out nope/draft.md; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0; }
+test_out_only_when_ok() {
+  FAKE_AGY_WRITE=sneaky.md gemini --read-only --out draft.md
+  assert_eq "$CODE" 3; [ ! -e draft.md ] || fail "wrote --out for a run that was not ok"
+  assert_contains "$OUT" "--- response ---"
+}
+test_continue() {
+  gemini; gemini --continue; a=$(agy_argv)
+  assert_contains "$a" "--conversation"; assert_contains "$a" "conv-123"; assert_not_contains "$a" "--continue"
+}
+test_continue_without_history() {
+  gemini --continue
+  assert_eq "$CODE" 1; assert_contains "$OUT" "no earlier Gemini conversation"; assert_eq "$(agy_calls)" 0
+}
+test_conversation_per_repo() {
+  gemini; mkdir "$TMP/other"; cd "$TMP/other"; git init -q
+  gemini --continue; assert_eq "$CODE" 1
+}
+
 # ---- runner ----------------------------------------------------------------
 
 run_test() (

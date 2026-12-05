@@ -84,6 +84,14 @@ if [ -t 0 ]; then : > "$WORK/brief.txt"; else cat > "$WORK/brief.txt"; fi
 
 # ---- workspace and access --------------------------------------------------
 
+# --out is resolved against the caller's folder, before the move to the repo top.
+if [ -n "$OUT_FILE" ]; then
+  out_dir=$(cd "$(dirname -- "$OUT_FILE")" 2>/dev/null && pwd -P) ||
+    die "--out folder does not exist: $(dirname -- "$OUT_FILE")"
+  OUT_FILE=$out_dir/$(basename -- "$OUT_FILE")
+  [ ! -e "$OUT_FILE" ] || die "--out file already exists: $OUT_FILE" "Pick a new name, or remove the file first."
+fi
+
 # The whole repo is the workspace, because agy treats its starting folder as one.
 IN_GIT=0
 if top=$(git rev-parse --show-toplevel 2>/dev/null); then
@@ -123,6 +131,13 @@ else
   # Edits inside the repo are approved; commands run only inside agy's OS sandbox.
   AGY_FLAGS=(--mode=accept-edits --sandbox --settings '{"toolPermission":"proceed-in-sandbox"}')
   MODE_LABEL="edit (accept-edits)"
+fi
+
+# A follow-up resumes the conversation this script saved for this workspace. agy's own
+# --continue is never used: it picks the most recent conversation, which may be the user's.
+if [ "$CONTINUE" = 1 ]; then
+  [ -s "$STATE_DIR/conversation" ] || die "no earlier Gemini conversation for this folder"
+  AGY_FLAGS=("${AGY_FLAGS[@]}" --conversation "$(cat "$STATE_DIR/conversation")")
 fi
 
 # Prints a tree id for the working tree as it is now, untracked files included.
@@ -177,6 +192,8 @@ run_agy() {
       > "$WORK/events.jsonl" 2> "$WORK/stderr.log" || AGY_EXIT=$?
   # agy can print plain text on stdout, so skip any line that is not a JSON object.
   RESULT=$(jq -Rc 'fromjson? | select(type == "object" and .event == "result") | .result' "$WORK/events.jsonl" | tail -n 1)
+  CONVERSATION=$(jq -Rr 'fromjson? | (.result?.conversation_id // .conversation_id)? // empty' "$WORK/events.jsonl" | grep . | tail -n 1)
+  [ -z "$CONVERSATION" ] || printf '%s\n' "$CONVERSATION" > "$STATE_DIR/conversation"
 }
 
 # rget FILTER: a value from the last result event, empty when absent.
@@ -238,7 +255,7 @@ report() {
   echo "MODE: $MODE_LABEL"
   v=$(rget .duration_seconds) && [ "${v:-0}" != 0 ] && echo "DURATION: ${v%.*}s"
   v=$(rget .usage.total_tokens) && [ "${v:-0}" != 0 ] && echo "TOKENS: $v"
-  v=$(rget .conversation_id) && [ -n "$v" ] && echo "CONVERSATION: $v"
+  [ -z "$CONVERSATION" ] || echo "CONVERSATION: $CONVERSATION"
   printf '%s' "$NOTES" | sed 's/^/NOTE: /'
   if [ -n "$CHANGES" ]; then
     echo "CHANGED: $(printf '%s\n' "$CHANGES" | wc -l | tr -d ' ') file(s)"
@@ -249,7 +266,13 @@ report() {
     KEEP_WORK=1
     echo "LOGS: $WORK/events.jsonl $WORK/stderr.log"
   fi
-  v=$(rget .response) && [ -n "$v" ] && printf '%s\n%s\n' "--- response ---" "$v"
+  if [ "$STATUS" = ok ] && [ -n "$OUT_FILE" ]; then
+    # Written after the second snapshot, and byte for byte, so the host never retypes it.
+    printf '%s' "$RESULT" | jq -j .response > "$OUT_FILE"
+    echo "OUT: $OUT_FILE"
+  else
+    v=$(rget .response) && [ -n "$v" ] && printf '%s\n%s\n' "--- response ---" "$v"
+  fi
   exit "$code"
 }
 
