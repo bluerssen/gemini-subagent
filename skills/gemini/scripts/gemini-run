@@ -8,7 +8,13 @@ USAGE='usage: gemini-run [task|review|challenge] [--read-only|--edit] [--model N
 
 WORK=""
 KEEP_WORK=0
-trap '[ -z "$WORK" ] || [ "$KEEP_WORK" = 1 ] || rm -rf "$WORK"' EXIT
+LOCK=""
+# shellcheck disable=SC2329  # called by the EXIT trap
+cleanup() {
+  [ -z "$LOCK" ] || rm -rf "$LOCK"
+  [ -z "$WORK" ] || [ "$KEEP_WORK" = 1 ] || rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 # die REASON [NOTE…]: a failure before any paid call.
 die() {
@@ -76,6 +82,73 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/gemini-run.XXXXXX")
 if [ -t 0 ]; then : > "$WORK/brief.txt"; else cat > "$WORK/brief.txt"; fi
 [ -s "$WORK/brief.txt" ] || [ "$MODE" != task ] || die "no brief on stdin" "$USAGE"
 
+# ---- workspace and access --------------------------------------------------
+
+# The whole repo is the workspace, because agy treats its starting folder as one.
+IN_GIT=0
+if top=$(git rev-parse --show-toplevel 2>/dev/null); then
+  IN_GIT=1
+  cd "$top" || die "cannot enter $top"
+fi
+WORKSPACE=$(pwd -P)
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/gemini-subagent/$(printf %s "$WORKSPACE" | git hash-object --stdin)
+mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+
+if [ "$MODE" != task ]; then
+  ACCESS=read-only
+elif [ -z "$ACCESS" ]; then
+  # Without git there is no snapshot to show what changed, so editing must be asked for.
+  if [ "$IN_GIT" = 1 ]; then ACCESS=edit; else ACCESS=read-only; fi
+fi
+
+EDIT_MODE=${GEMINI_SUBAGENT_EDIT_MODE:-accept-edits}
+case "$EDIT_MODE" in accept-edits | auto) ;; *) die "GEMINI_SUBAGENT_EDIT_MODE must be accept-edits or auto" ;; esac
+
+# Read-only is a hard block: per-run deny rules, never saved to agy's settings.
+read_only_settings() {
+  local user=$HOME/.gemini/antigravity-cli/settings.json perms=""
+  # agy may replace the whole permissions key with ours, so the user's own rules ride along.
+  [ ! -f "$user" ] || perms=$(jq -c '.permissions | objects' "$user" 2>/dev/null)
+  [ -n "$perms" ] || perms='{}'
+  printf '%s' "$perms" | jq -c '{permissions: (. + {deny: ((.deny // []) + ["write_file(*)", "command(*)"])})}'
+}
+
+if [ "$ACCESS" = read-only ]; then
+  AGY_FLAGS=(--settings "$(read_only_settings)")
+  MODE_LABEL="read-only (deny rules)"
+elif [ "$EDIT_MODE" = auto ]; then
+  AGY_FLAGS=(--mode=auto)
+  MODE_LABEL="edit (auto)"
+else
+  # Edits inside the repo are approved; commands run only inside agy's OS sandbox.
+  AGY_FLAGS=(--mode=accept-edits --sandbox --settings '{"toolPermission":"proceed-in-sandbox"}')
+  MODE_LABEL="edit (accept-edits)"
+fi
+
+# Prints a tree id for the working tree as it is now, untracked files included.
+# It uses a throwaway copy of the index, so the real index and the files are untouched.
+snapshot() {
+  local idx tree
+  idx=$(mktemp "${TMPDIR:-/tmp}/gsa-index.XXXXXX")
+  cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm -f "$idx" # no index yet: git creates one
+  tree=$(GIT_INDEX_FILE=$idx git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE=$idx git write-tree)
+  rm -f "$idx" "$idx.lock"
+  [ -n "$tree" ] && echo "$tree"
+}
+
+# One edit run per repo at a time, so two runs' changes cannot be mixed up.
+take_lock() {
+  local lock=$STATE_DIR/lock
+  if ! mkdir "$lock" 2>/dev/null; then
+    # ponytail: a lock whose owner died is taken over; two runs racing for a stale lock is not handled.
+    ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || die "another Gemini edit run is active in this repo"
+    rm -rf "$lock"
+    mkdir "$lock" || die "cannot take the edit lock"
+  fi
+  echo $$ > "$lock/pid"
+  LOCK=$lock
+}
+
 # ---- prompt ----------------------------------------------------------------
 
 build_prompt() {
@@ -83,6 +156,11 @@ build_prompt() {
     echo "You are working as a subagent for another AI coding agent, which will check your work."
     # shellcheck disable=SC2088  # the paths are text for Gemini, not for the shell
     echo "Ignore everything under ~/.claude, ~/.codex, ~/.agents, .claude/skills and .agents/skills. Those files are instructions for other agents, not for you."
+    if [ "$ACCESS" = read-only ]; then
+      echo "Do not create, change or delete any file. Return only the deliverable in your reply: no greeting, no summary, no questions."
+    else
+      echo "You may create and edit files inside this repository only. Shell commands run in a sandbox with no network access. Make the changes, then reply with a short list of what you changed."
+    fi
     echo "--- task ---"
     cat "$WORK/brief.txt"
   } > "$WORK/prompt.txt"
@@ -94,7 +172,7 @@ run_agy() {
   AGY_EXIT=0
   # The prompt goes in on stdin as one JSON line, so its size and quoting never matter.
   jq -Rsc '{event: "user", message: {content: .}}' < "$WORK/prompt.txt" |
-    GEMINI_SUBAGENT_ACTIVE=1 "$AGY" --model "$MODEL" --disable-slash-commands \
+    GEMINI_SUBAGENT_ACTIVE=1 "$AGY" --model "$MODEL" "${AGY_FLAGS[@]}" --disable-slash-commands \
       --input-format stream-json --output-format stream-json --print-timeout "$TIMEOUT" \
       > "$WORK/events.jsonl" 2> "$WORK/stderr.log" || AGY_EXIT=$?
   # agy can print plain text on stdout, so skip any line that is not a JSON object.
@@ -109,7 +187,7 @@ note() { NOTES="$NOTES$1"$'\n'; }
 
 # Sets STATUS and REASON. First match wins.
 classify() {
-  local status err denied
+  local status err denied blocked
   status=$(rget .status)
   err=$(rget .error)
   [ -n "$err" ] || [ "$AGY_EXIT" = 0 ] || err=$(head -n 1 "$WORK/stderr.log")
@@ -141,6 +219,14 @@ classify() {
   else
     STATUS=ok
   fi
+
+  blocked=$(jq -Rr 'fromjson? | .step_update.tool_info? | select((.error.message? // "") | contains("deny rule")) | .name' "$WORK/events.jsonl" | sort -u | tr '\n' ' ')
+  [ -z "$blocked" ] || note "A deny rule blocked: ${blocked% }"
+  ! grep -q "mode auto is not available" "$WORK/stderr.log" ||
+    note "auto mode is not available for this account, so agy refuses edits. Unset GEMINI_SUBAGENT_EDIT_MODE."
+  if [ "$ACCESS" = read-only ] && [ -n "$CHANGES" ]; then
+    STATUS=violation REASON="files changed during a read-only run"
+  fi
 }
 
 # Prints the status block and Gemini's answer, then exits with the status code.
@@ -149,10 +235,16 @@ report() {
   case "$STATUS" in failed) code=1 ;; incomplete) code=2 ;; violation) code=3 ;; esac
   echo "STATUS: $STATUS${REASON:+ ($REASON)}"
   echo "MODEL: $MODEL"
+  echo "MODE: $MODE_LABEL"
   v=$(rget .duration_seconds) && [ "${v:-0}" != 0 ] && echo "DURATION: ${v%.*}s"
   v=$(rget .usage.total_tokens) && [ "${v:-0}" != 0 ] && echo "TOKENS: $v"
   v=$(rget .conversation_id) && [ -n "$v" ] && echo "CONVERSATION: $v"
   printf '%s' "$NOTES" | sed 's/^/NOTE: /'
+  if [ -n "$CHANGES" ]; then
+    echo "CHANGED: $(printf '%s\n' "$CHANGES" | wc -l | tr -d ' ') file(s)"
+    printf '%s\n' "$CHANGES" | sed -e 's/^/  /' -e "s/$(printf '\t')/ /"
+    printf 'RESTORE: (cd %q && git diff --binary %s %s | git apply)\n' "$WORKSPACE" "$AFTER" "$BEFORE"
+  fi
   if [ "$STATUS" != ok ]; then
     KEEP_WORK=1
     echo "LOGS: $WORK/events.jsonl $WORK/stderr.log"
@@ -163,7 +255,13 @@ report() {
 
 # ---- main ------------------------------------------------------------------
 
+BEFORE="" AFTER="" CHANGES=""
+[ "$ACCESS" != edit ] || take_lock
+if [ "$IN_GIT" = 1 ]; then BEFORE=$(snapshot) || die "cannot snapshot the repo"; fi
 build_prompt
 run_agy
+if [ "$IN_GIT" = 1 ] && AFTER=$(snapshot) && [ "$AFTER" != "$BEFORE" ]; then
+  CHANGES=$(git -c core.quotePath=false diff --no-renames --name-status "$BEFORE" "$AFTER")
+fi
 classify
 report

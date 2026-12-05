@@ -112,6 +112,100 @@ test_logs_kept_on_failure() {
   logs=$(sed -n 's/^LOGS: //p' <<<"$OUT"); [ -s "${logs%% *}" ] || fail "events log missing: $logs"
 }
 
+# ---- access modes ----------------------------------------------------------
+
+test_edit_default() {
+  gemini; a=$(agy_argv)
+  for f in --mode=accept-edits --sandbox --settings proceed-in-sandbox; do assert_contains "$a" "$f"; done
+  assert_contains "$OUT" "MODE: edit (accept-edits)"
+  assert_contains "$(agy_prompt)" "inside this repository only"
+}
+test_edit_mode_env() {
+  GEMINI_SUBAGENT_EDIT_MODE=auto gemini
+  assert_contains "$(agy_argv)" "--mode=auto"; assert_not_contains "$(agy_argv)" "accept-edits"
+  assert_contains "$OUT" "MODE: edit (auto)"
+}
+test_bad_edit_mode_env() { GEMINI_SUBAGENT_EDIT_MODE=yolo gemini; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0; }
+test_auto_unavailable_note() {
+  GEMINI_SUBAGENT_EDIT_MODE=auto FAKE_AGY_SCENARIO=auto-unavailable gemini
+  assert_contains "$OUT" "NOTE: auto mode is not available"
+}
+test_read_only_flag() {
+  gemini --read-only; a=$(agy_argv)
+  assert_contains "$a" "--settings"; assert_contains "$a" '"write_file(*)"'; assert_contains "$a" '"command(*)"'
+  assert_not_contains "$a" "--mode="; assert_not_contains "$a" "--sandbox"
+  assert_contains "$OUT" "MODE: read-only"
+  assert_contains "$(agy_prompt)" "Do not create, change or delete any file"
+}
+test_read_only_keeps_user_denies() {
+  mkdir -p "$HOME/.gemini/antigravity-cli"
+  echo '{"permissions":{"deny":["read_file(/secret)"],"allow":["command(git)"]}}' > "$HOME/.gemini/antigravity-cli/settings.json"
+  gemini --read-only
+  settings=$(agy_argv | grep permissions)
+  assert_eq "$(jq -c '.permissions.deny' <<<"$settings")" '["read_file(/secret)","write_file(*)","command(*)"]'
+  assert_eq "$(jq -c '.permissions.allow' <<<"$settings")" '["command(git)"]'
+}
+test_denied_rule_is_a_note() {
+  FAKE_AGY_SCENARIO=denied-rule gemini --read-only
+  assert_eq "$CODE" 0; assert_contains "$OUT" "NOTE: A deny rule blocked: run_command write_file"
+}
+
+# ---- change tracking -------------------------------------------------------
+
+restore() { eval "$(sed -n 's/^RESTORE: //p' <<<"$OUT")"; }
+
+test_reports_changes() {
+  echo dirty >> README.md; FAKE_AGY_WRITE='my notes — draft.md' gemini
+  assert_eq "$CODE" 0; assert_contains "$OUT" "CHANGED: 1 file(s)"
+  assert_contains "$OUT" "  A my notes — draft.md"; assert_not_contains "$OUT" "README.md"
+}
+test_restore_new_file() {
+  FAKE_AGY_WRITE='-odd name.md' gemini; assert_contains "$OUT" "A -odd name.md"
+  restore; [ ! -e "$REPO/-odd name.md" ] || fail "restore left the file"
+}
+test_restore_tracked_file() {
+  echo dirty >> README.md; FAKE_AGY_WRITE=README.md gemini; assert_contains "$OUT" "  M README.md"
+  restore; assert_eq "$(cat README.md)" "$(printf 'hello\ndirty')"
+}
+test_read_only_violation() {
+  FAKE_AGY_WRITE=sneaky.md gemini --read-only
+  assert_eq "$CODE" 3; assert_contains "$OUT" "STATUS: violation"
+  assert_contains "$OUT" "sneaky.md"; assert_contains "$OUT" "RESTORE: "
+}
+test_real_index_untouched() {
+  echo x > staged.txt; git add staged.txt; before=$(git status --porcelain)
+  gemini; assert_eq "$(git status --porcelain)" "$before"
+}
+test_subdirectory() {
+  mkdir -p sub/dir; cd sub/dir; FAKE_AGY_WRITE=top.md gemini
+  [ -e "$REPO/top.md" ] || fail "agy did not run from the repo top"
+  assert_contains "$OUT" "  A top.md"
+}
+test_repo_without_commits() {
+  mkdir "$TMP/fresh"; cd "$TMP/fresh"; git init -q
+  FAKE_AGY_WRITE=a.md gemini; assert_eq "$CODE" 0; assert_contains "$OUT" "  A a.md"
+}
+test_worktree() { git worktree add -q ../wt; cd ../wt; FAKE_AGY_WRITE=w.md gemini; assert_contains "$OUT" "  A w.md"; }
+test_outside_git() {
+  mkdir "$TMP/plain"; cd "$TMP/plain"
+  gemini; assert_eq "$CODE" 0; assert_contains "$OUT" "MODE: read-only"
+  FAKE_AGY_WRITE=x.md gemini --edit; assert_contains "$OUT" "MODE: edit"; assert_not_contains "$OUT" "CHANGED"
+}
+
+# ---- lock ------------------------------------------------------------------
+
+test_lock_blocks_second_edit() {
+  FAKE_AGY_SLEEP=3 gemini & sleep 1; gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "another Gemini edit run"; wait
+}
+test_read_only_skips_lock() { FAKE_AGY_SLEEP=3 gemini & sleep 1; gemini --read-only; assert_eq "$CODE" 0; wait; }
+test_stale_lock_recovered() {
+  gemini; sleep 0 & dead=$!; wait "$dead"
+  mkdir -p "$(state_dir)/lock"; echo "$dead" > "$(state_dir)/lock/pid"
+  gemini; assert_eq "$CODE" 0
+}
+test_lock_released() { gemini; [ ! -e "$(state_dir)/lock" ] || fail "lock left behind"; }
+
 # ---- runner ----------------------------------------------------------------
 
 run_test() (
