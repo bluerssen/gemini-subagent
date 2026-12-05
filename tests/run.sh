@@ -393,6 +393,18 @@ test_edit_refused_when_skill_is_inside_repo() {
   assert_eq "$CODE" 1; assert_contains "$OUT" "inside this repo"; assert_eq "$(agy_calls)" 0
   RUN=$REPO/tools-gemini/scripts/gemini-run gemini --read-only; assert_eq "$CODE" 0
 }
+test_edit_refused_when_script_is_a_link_into_the_repo() {
+  cp -R "$ROOT/skills/gemini" tools-gemini; mkdir "$TMP/bin"
+  ln -s "$REPO/tools-gemini/scripts/gemini-run" "$TMP/bin/gemini-run"
+  RUN=$TMP/bin/gemini-run gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "inside this repo"; assert_eq "$(agy_calls)" 0
+}
+test_edit_refused_when_skill_file_is_a_link_into_the_repo() {
+  cp -R "$ROOT/skills/gemini" "$TMP/copy"; cp "$TMP/copy/SKILL.md" skill-in-repo.md
+  rm "$TMP/copy/SKILL.md"; ln -s "$REPO/skill-in-repo.md" "$TMP/copy/SKILL.md"
+  RUN=$TMP/copy/scripts/gemini-run gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "inside this repo"; assert_eq "$(agy_calls)" 0
+}
 test_edit_refused_when_state_is_inside_repo() {
   XDG_STATE_HOME=$REPO/.state gemini; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0
 }

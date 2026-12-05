@@ -69,7 +69,18 @@ if [ "${1:-}" = --restore ]; then
     sgit apply --whitespace=nowarn || die "could not restore" "The files have changed again since the run."
   exit 0
 fi
-SELF=$(cd "$(dirname -- "$0")" && pwd -P)/$(basename -- "$0")
+
+# real_path FILE: where the file really is, following links on the file and on its folders.
+real_path() {
+  local f=$1 link n=0
+  while [ -L "$f" ] && [ $n -lt 20 ]; do
+    link=$(readlink "$f")
+    case "$link" in /*) f=$link ;; *) f=$(dirname -- "$f")/$link ;; esac
+    n=$((n + 1))
+  done
+  printf '%s/%s' "$(cd "$(dirname -- "$f")" 2>/dev/null && pwd -P)" "$(basename -- "$f")"
+}
+SELF=$(real_path "$0")
 
 # ---- arguments -------------------------------------------------------------
 
@@ -155,11 +166,13 @@ fi
 # An edit run can write anywhere in the workspace. If this skill or its state lived there,
 # Gemini could rewrite what the next run executes or trusts.
 if [ "$ACCESS" = edit ]; then
-  case "$SELF" in "$WORKSPACE"/*)
-    die "this skill's own files are inside this repo" \
-      "An edit run could rewrite them. Pass --read-only, or install the skill outside the repo."
-    ;;
-  esac
+  for f in "$SELF" "$(real_path "$(dirname -- "$SELF")/../SKILL.md")"; do
+    case "$f" in "$WORKSPACE"/*)
+      die "this skill's own files are inside this repo" \
+        "An edit run could rewrite them. Pass --read-only, or install the skill outside the repo."
+      ;;
+    esac
+  done
   case "$STATE_ROOT/" in "$WORKSPACE"/*)
     die "the state folder is inside this repo" "Point XDG_STATE_HOME outside the repo, or pass --read-only."
     ;;

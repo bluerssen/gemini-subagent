@@ -14,7 +14,7 @@ It is one skill, `/gemini`, and one bash script. Your agent writes a brief, the 
 
 You need a working, signed-in `agy`. Set it up the way [Google documents](https://antigravity.google/docs/getting-started), and check that `agy --version` works. This repo does no install or sign-in of its own.
 
-You also need `git` and `jq`. It runs on macOS and Linux.
+You also need `git` and `jq`. It is written for macOS and Linux, and so far it has only been tested on macOS.
 
 ## Install
 
@@ -118,6 +118,7 @@ Flags: `--read-only`, `--edit`, `--out FILE`, `--continue`, `--model NAME`, `--t
 - **Files ignored by git are not tracked.** A change to `.env` would not show under `CHANGED:`, and neither would files under an ignore rule the run itself added. `agy`'s sandbox blocks commands from sensitive paths, and this script adds nothing to that.
 - **Changes inside nested git repos are not tracked.** That covers submodules and clones kept inside the repo. A note names the submodules.
 - **`RESTORE:` is wrong for files behind a git filter** such as Git LFS. The script reads and writes them unfiltered, so restore those with git itself.
+- **`RESTORE:` works for about two weeks.** After that, git's own cleanup may have removed the snapshot.
 - **One run per repo at a time when a run writes into the repo.** The script cannot tell your change, or another run's `--out` file, from Gemini's, and reports a `violation`.
 - **An edit run is refused when the skill lives inside the repo it would edit.** Use `--read-only` there, or install the skill somewhere else.
 - **Logs of runs that did not finish are kept for a week** in `~/.local/state/gemini-subagent`. They hold the brief and `agy`'s raw output.
