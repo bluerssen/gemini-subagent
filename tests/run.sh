@@ -42,6 +42,12 @@ test_missing_agy() {
   GEMINI_SUBAGENT_AGY=/nonexistent/agy gemini
   assert_eq "$CODE" 1; assert_contains "$OUT" "STATUS: failed"; assert_contains "$OUT" "GEMINI_SUBAGENT_AGY"
 }
+test_broken_git_stops_before_agy() {
+  mkdir bin
+  printf '#!/bin/sh\nexit 1\n' > bin/git; chmod +x bin/git
+  PATH=$PWD/bin:$PATH gemini
+  assert_eq "$CODE" 1; assert_contains "$OUT" "git"; assert_eq "$(agy_calls)" 0
+}
 test_skips_standin() {
   mkdir -p home/.local/bin bin; ln -s "$ROOT/tests/fake-agy" home/.local/bin/agy
   printf '#!/bin/sh\necho "Error: agy not found in PATH"; exit 1\n' > bin/agy; chmod +x bin/agy
@@ -144,6 +150,14 @@ test_read_only_keeps_user_denies() {
   settings=$(agy_argv | grep permissions)
   assert_eq "$(jq -c '.permissions.deny' <<<"$settings")" '["read_file(/secret)","write_file(*)","command(*)"]'
   assert_eq "$(jq -c '.permissions.allow' <<<"$settings")" '["command(git)"]'
+}
+test_invalid_permissions_stop_read_only_run() {
+  mkdir -p "$HOME/.gemini/antigravity-cli"
+  for settings in '{' '{"permissions":{"deny":"invalid"}}'; do
+    echo "$settings" > "$HOME/.gemini/antigravity-cli/settings.json"
+    gemini --read-only
+    assert_eq "$CODE" 1; assert_contains "$OUT" "settings.json"; assert_eq "$(agy_calls)" 0
+  done
 }
 test_denied_rule_is_a_note() {
   FAKE_AGY_SCENARIO=denied-rule gemini --read-only
