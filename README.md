@@ -12,9 +12,9 @@ Ask Gemini to review a diff, challenge a design decision or edit a file. Your ag
 /gemini challenge focus on the retry logic
 ```
 
-![The runner saves a read-only answer to reply.txt. Reading the file prints banana.](docs/assets/demo.gif)
+![Gemini reviews math.js and catches a subtraction bug. Calling add(2, 3) returns -1 instead of 5.](docs/assets/demo.gif)
 
-*The demo replays a recorded response with the runner on the shell path. It omits the conversation ID and shortens the output path.*
+*This recording shows a live read-only review of a sample project with `gemini-run` on the shell path. Playback is shortened and local paths and the conversation ID are omitted.*
 
 ## Before you install
 
