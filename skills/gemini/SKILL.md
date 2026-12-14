@@ -5,7 +5,7 @@ description: Hand a task to Google's Gemini (Gemini 4 Neon, through the Antigrav
 
 # Gemini as a subagent
 
-You, the host, hand a task to Gemini through `scripts/gemini-run` in this skill's folder, then check what comes back. Gemini is a different model and sees none of your conversation. It is often the better writer, and its opinion is not your own.
+You, the host, hand a task to Gemini through `scripts/gemini-run` in this skill's folder, then check what comes back. Include the context Gemini needs in the brief. Treat its answer as an independent suggestion and check it against the user's request.
 
 ## When to use it
 
@@ -45,6 +45,8 @@ For writing, add:
 | The current changes reviewed (`/gemini review [focus]`) | `gemini-run review < focus.md` |
 | The current changes attacked (`/gemini challenge [focus]`) | `gemini-run challenge < focus.md` |
 | A follow-up to the last Gemini run in this repo | add `--continue` |
+
+Use `-h` or `--help` for usage examples and `--version` for the runner version. These work offline and do not start a task.
 
 Flags:
 

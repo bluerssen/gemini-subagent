@@ -106,6 +106,35 @@ BASE=""
 case "${1:-}" in task | review | challenge) MODE=$1; shift ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
+    -h | --help)
+      cat <<EOF
+STATUS: ok
+$USAGE
+
+Send a brief to Google's Gemini through agy using your account and quota.
+  echo 'Say hello' | gemini-run --read-only
+  gemini-run review --base main < /dev/null
+
+task       Read a brief from stdin. Edits are enabled by default in a Git repo.
+review     Review the branch diff. Optional focus on stdin.
+challenge  Look for failure cases in the same diff.
+Both diff modes are read-only and send uncommitted and new non-ignored files.
+
+  --read-only    Deny file writes and shell commands in agy
+  --edit         Allow edits even outside Git, where restore is unavailable
+  --out FILE     Save a successful response to a new file
+  --continue     Resume this workspace's last conversation
+  --model NAME   Override GEMINI_SUBAGENT_MODEL
+  --timeout DUR  Set the time limit (default 9m)
+  --base REF     Compare with a branch or commit for review or challenge
+  -h, --help     Print this help offline
+  --version      Print the runner version offline
+EOF
+      exit 0 ;;
+    --version)
+      echo "STATUS: ok"
+      echo "gemini-run 0.1.0"
+      exit 0 ;;
     --read-only) ACCESS=read-only ;;
     --edit) ACCESS=edit ;;
     --continue) CONTINUE=1 ;;
@@ -318,7 +347,7 @@ build_prompt() {
     if [ "$ACCESS" = read-only ]; then
       echo "Do not create, change or delete any file. Return only the deliverable in your reply: no greeting, no summary, no questions."
     else
-      echo "You may create and edit files inside this repository only. Shell commands run in a sandbox with no network access. Make the changes, then reply with a short list of what you changed."
+      echo "You may create and edit files inside this repository only. Do not use the network or bypass permission checks. Make the changes, then reply with a short list of what you changed."
     fi
     echo "--- task ---"
     case "$MODE" in

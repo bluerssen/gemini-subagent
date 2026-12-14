@@ -34,8 +34,6 @@ mkdir -p "$HOME/.agents/skills"
 ln -s "$HOME/gemini-subagent/skills/gemini" "$HOME/.agents/skills/"
 ```
 
-Start a new session in your project. Try `/gemini review` in Claude Code or `$gemini review` in Codex with a small change to review.
-
 **As a Claude Code plugin.** The command is then `/gemini-subagent:gemini`.
 
 ```
@@ -49,6 +47,26 @@ Start a new session in your project. Try `/gemini review` in Claude Code or `$ge
 codex plugin marketplace add bluerssen/gemini-subagent
 codex plugin add gemini-subagent@gemini-subagent
 ```
+
+## Try it
+
+Start a new session in a scratch folder. Ask for a short answer first. This uses one model call and needs no project files or pending changes.
+
+```text
+/gemini What is 17 + 25? Reply with just the number. Do not edit files.
+```
+
+Use `/gemini-subagent:gemini` for the Claude Code plugin or `$gemini` in Codex. Look for `42` in the response. The host may add its recommendation.
+
+With a personal install you can also run the script directly.
+
+```bash
+runner="$HOME/gemini-subagent/skills/gemini/scripts/gemini-run"
+"$runner" --version
+echo "What is 17 + 25? Reply with just the number." | "$runner" --read-only
+```
+
+Expect `STATUS: ok` followed by the run details and `42` below `--- response ---`. Use `-h`, `--help` or `--version` offline, even before signing in.
 
 ## How it works
 
@@ -132,6 +150,29 @@ Flags: `--read-only`, `--edit`, `--out FILE`, `--continue`, `--model NAME`, `--t
 - **Gemini follows your repo's `AGENTS.md`,** because `agy` reads it.
 
 Report suspected vulnerabilities [privately](SECURITY.md).
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Skill missing or still showing old behavior | Check that you installed it once per host. Update below and restart the host. In Claude Code, check whether your command needs the plugin prefix. |
+| `agy` missing or signed out | Run `agy --version` in the host's shell. Run `agy` interactively to sign in. If needed, set `GEMINI_SUBAGENT_AGY` to the absolute executable path. |
+| Model rejected | Pick a name from `agy models` and try it with `--model NAME`. |
+| Nothing to review | Make a small change first or pass `--base REF` with an existing branch or commit. |
+| Read-only permissions failed | Check that your Antigravity settings file contains valid JSON and that `permissions.deny` is an array if present. |
+| A tool was refused | Read the `NOTE:` lines. Supply the missing context in the brief or narrow the task. Keep permission checks enabled. |
+
+## Update or uninstall
+
+Restart the host after changing the installation.
+
+| Install | Update | Uninstall |
+|---|---|---|
+| Personal skill | `git -C "$HOME/gemini-subagent" pull --ff-only` | Check the link target with `readlink`, then use `unlink ~/.claude/skills/gemini` or `unlink ~/.agents/skills/gemini` for the link you created. The clone stays in place. |
+| Claude Code plugin | `claude plugin marketplace update gemini-subagent` then `claude plugin update gemini-subagent@gemini-subagent` | `claude plugin uninstall gemini-subagent@gemini-subagent` |
+| Codex plugin | `codex plugin marketplace upgrade gemini-subagent` then rerun the plugin add command | `codex plugin remove gemini-subagent@gemini-subagent` |
+
+To remove the marketplace too, use `claude plugin marketplace remove gemini-subagent` or `codex plugin marketplace remove gemini-subagent`. Uninstalling leaves your Antigravity account, conversations, output files and runner state intact. Once all runs stop, you can delete the runner's `gemini-subagent` folder under `$XDG_STATE_HOME` (default `~/.local/state`) to clear logs and local resume IDs.
 
 ## Terms
 

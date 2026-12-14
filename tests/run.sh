@@ -64,6 +64,19 @@ test_empty_brief() {
   assert_eq "$CODE" 1; assert_contains "$OUT" "no brief"; assert_eq "$(agy_calls)" 0
 }
 test_unknown_flag() { gemini --bogus; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0; }
+test_help_and_version_offline() {
+  : > "$BRIEF_FILE"
+  for flag in --help -h; do
+    GEMINI_SUBAGENT_AGY=/nonexistent gemini "$flag"
+    assert_eq "$CODE" 0; assert_eq "$(head -1 <<<"$OUT")" "STATUS: ok"
+    for s in "usage: gemini-run" "--read-only" "--version" "review" "Google"; do assert_contains "$OUT" "$s"; done
+  done
+  GEMINI_SUBAGENT_AGY=/nonexistent gemini --version
+  assert_eq "$CODE" 0
+  assert_eq "$OUT" "STATUS: ok
+gemini-run $(jq -er .version "$ROOT/.claude-plugin/plugin.json")"
+  [ ! -e "$XDG_STATE_HOME" ] || fail "offline info created state"
+}
 test_review_with_edit() { gemini review --edit; assert_eq "$CODE" 1; assert_eq "$(agy_calls)" 0; }
 test_status_first_line() { gemini --bogus; assert_eq "$(head -1 <<<"$OUT" | cut -c1-8)" "STATUS: "; }
 
@@ -128,6 +141,7 @@ test_edit_default() {
 }
 test_edit_mode_env() {
   GEMINI_SUBAGENT_EDIT_MODE=auto gemini
+  assert_not_contains "$(agy_prompt)" "run in a sandbox"
   assert_contains "$(agy_argv)" "--mode=auto"; assert_not_contains "$(agy_argv)" "accept-edits"
   assert_contains "$OUT" "MODE: edit (auto)"
 }
