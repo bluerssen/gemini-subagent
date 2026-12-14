@@ -32,7 +32,6 @@ Both the tests and `shellcheck` must be clean before a commit.
 - **Every change goes through a pull request.** Branch from `main`. Do not push to `main`.
 - **Write the failing test first.** Run it and watch it fail for the right reason, then make it pass. For a check that guards against something, prove the test has teeth: remove the check and see the test fail.
 - **Docs change with the code.** The README and `SKILL.md` must describe what the script does. `tests/run.sh` checks part of this.
-- **Tasks are tracked in Fiber,** in the team `gemini-subagent` (key `GEM`).
 - **Planning notes stay out of git.** Design docs, plans and spike notes live in `docs/superpowers/`, which is kept local. Check `git status` shows nothing from that folder before you commit.
 - **Fixtures are public.** Anything recorded from a real `agy` run must have conversation IDs, account names and local paths replaced before it is committed.
 
@@ -59,5 +58,5 @@ If a change touches any of this, add a test that plants the attack and shows it 
 ## Good to know
 
 - **`/gemini` edit runs on this repo are refused** when the skill is installed by symlink from this checkout. Use `--read-only`, or run the skill from a second clone.
-- **`agy` offers its `auto` mode only to personal Google accounts.** The default edit mode is accept-edits with the sandbox, which works on every account.
-- **Only macOS has been tested so far.**
+- **`agy` offers its `auto` mode only to personal Google accounts.** The default edit mode requests accept-edits with the sandbox.
+- **CI runs the offline suite on macOS and Linux.** Live checks have been run on macOS.
