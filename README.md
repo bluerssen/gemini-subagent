@@ -1,14 +1,20 @@
 # gemini-subagent
 
-Hand any task to Google's Gemini from inside Claude Code or Codex.
+[![Tests on macOS and Linux](https://github.com/bluerssen/gemini-subagent/actions/workflows/test.yml/badge.svg)](https://github.com/bluerssen/gemini-subagent/actions/workflows/test.yml)
 
-Use the `gemini` skill to edit files, review a diff, or get a second opinion. Your agent writes a brief, runs Google's Antigravity CLI (`agy`), then checks the answer and any file changes.
+**Get a second opinion from Gemini inside Claude Code or Codex.**
+
+Ask Gemini to review a diff, challenge a design decision or edit a file. Your agent sends a brief through Google's Antigravity CLI (`agy`) and checks the result. Use your signed-in Google account without a separate API key.
 
 ```
 /gemini rewrite the README intro so it is half as long
 /gemini review
 /gemini challenge focus on the retry logic
 ```
+
+![The runner saves a read-only answer to reply.txt. Reading the file prints banana.](docs/assets/demo.gif)
+
+*The demo replays a recorded response with the runner on the shell path. It omits the conversation ID and shortens the output path.*
 
 ## Before you install
 
@@ -145,7 +151,7 @@ tests/smoke.sh    # four live checks against your real agy (uses your quota)
 shellcheck skills/gemini/scripts/gemini-run tests/run.sh tests/fake-agy tests/smoke.sh
 ```
 
-Changes go through pull requests, with a failing test written first. [AGENTS.md](AGENTS.md) has the rules for the script and the security model behind them.
+See the [contribution guide](https://github.com/bluerssen/gemini-subagent/blob/main/CONTRIBUTING.md) for test and pull request instructions. [AGENTS.md](AGENTS.md) covers the security model.
 
 ## License
 
