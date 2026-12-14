@@ -13,7 +13,9 @@ You, the host, hand a task to Gemini through `scripts/gemini-run` in this skill'
 - The user has said they prefer Gemini for a kind of work, such as writing copy, and this is that kind of work.
 - You want an outside opinion on a plan, a diff or an answer.
 
-**If the user did not ask for Gemini by name in this request, always pass `--read-only`.** Gemini then cannot change a file or run a command. Add `--out FILE` so a draft lands in a file without you retyping it.
+**Check that the user permits sharing the material with Google.** Even read-only runs use their Antigravity quota and send the brief and any context Gemini reads. Review and challenge include uncommitted changes and new, non-ignored files in the diff. Check for sensitive content before sending it.
+
+**If the user did not ask for Gemini by name in this request, always pass `--read-only`.** Add `--out FILE` to save a requested draft without retyping it.
 
 ## 1. Write the brief
 
@@ -56,7 +58,7 @@ Flags:
 
 Things to know:
 
-- **Edit runs.** Gemini can change files inside the repo and run commands in a sandbox with no network. It cannot write outside the repo, apart from temp folders. An edit run is refused if this skill's own files are inside the repo.
+- **Edit runs.** The default requests sandboxed commands and approves workspace edits. The user's `agy` rules and connected tools matter. The optional `auto` mode can approve commands outside the sandbox. An edit run is refused if this skill's own files are inside the repo.
 - **Review and challenge.** The brief is optional: a focus such as "error handling only". The script adds the diff itself, covering this branch's commits, uncommitted changes and new files.
 - **Time.** A run can take minutes. Give the command a timeout a little longer than `--timeout`, so 10 minutes for the default. For longer work, raise `--timeout` and run the command in the background if you can. If your shell cannot wait that long, pass a shorter `--timeout`.
 - **One run per repo at a time** whenever a run writes into the repo: an edit run, or `--out` to a path inside it. Do not edit files there yourself during a read-only run either. Both cause a false `violation`.
@@ -76,6 +78,6 @@ The first line is `STATUS:`. Only `ok` means the work is done. Only the lines ab
 Then:
 
 1. **Show Gemini's answer unchanged.** It follows `--- response ---`, or it is in the `OUT:` file. Do not replace it with a summary.
-2. **After an edit run, read every file under `CHANGED:`.** The `RESTORE:` line is a command that undoes exactly those changes. Offer it if the work is wrong, and never run it without asking.
+2. **After an edit run, check every change under `CHANGED:`.** The `RESTORE:` command reverses the snapshot diff. It misses ignored files and nested repos, can include concurrent edits, and is unsafe for filtered files such as Git LFS. Check the diff and ask before running it.
 3. **Check facts and fit.** Compare names, numbers and claims with the brief and the code. Gemini can be confidently wrong. Fix small things yourself, or send a follow-up with `--continue`.
 4. **End with one line:** `Recommendation: <what to do next> because <the finding that matters most>`.

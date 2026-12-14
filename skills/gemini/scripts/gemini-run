@@ -136,7 +136,7 @@ find_agy || die "agy not found or not working" \
 # the state folder and not in temp, because commands in agy's sandbox can write temp folders.
 STATE_ROOT=${XDG_STATE_HOME:-$HOME/.local/state}/gemini-subagent
 mkdir -p "$STATE_ROOT" || die "cannot create $STATE_ROOT"
-STATE_ROOT=$(cd "$STATE_ROOT" && pwd -P)
+STATE_ROOT=$(cd "$STATE_ROOT" && pwd -P) || die "cannot enter the state folder"
 find "$STATE_ROOT" -maxdepth 1 -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null # logs of old failed runs
 WORK=$(mktemp -d "$STATE_ROOT/run.XXXXXX") || die "cannot create a work folder in $STATE_ROOT"
 
@@ -164,7 +164,7 @@ if top=$(git rev-parse --show-toplevel 2>/dev/null); then
   safe_git_flags
 fi
 WORKSPACE=$(pwd -P)
-STATE_DIR=$STATE_ROOT/$(printf %s "$WORKSPACE" | git hash-object --stdin)
+STATE_DIR=$STATE_ROOT/$(printf %s "$WORKSPACE" | git hash-object --stdin) || die "git not found or not working"
 mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
 
 if [ "$MODE" != task ]; then
@@ -199,16 +199,23 @@ case "$EDIT_MODE" in accept-edits | auto) ;; *) die "GEMINI_SUBAGENT_EDIT_MODE m
 
 # Read-only is a hard block: per-run deny rules, never saved to agy's settings.
 read_only_settings() {
-  local user=$HOME/.gemini/antigravity-cli/settings.json perms=""
+  local user=$HOME/.gemini/antigravity-cli/settings.json
   # agy may replace the whole permissions key with ours, so the user's own rules ride along.
-  [ ! -f "$user" ] || perms=$(jq -c '.permissions | objects' "$user" 2>/dev/null)
-  [ -n "$perms" ] || perms='{}'
-  printf '%s' "$perms" | jq -c '{permissions: (. + {deny: ((.deny // []) + ["write_file(*)", "command(*)"])})}'
+  if [ ! -e "$user" ] && [ ! -L "$user" ]; then
+    echo '{"permissions":{"deny":["write_file(*)","command(*)"]}}'
+    return
+  fi
+  [ -f "$user" ] || return 1
+  jq -ecs '
+    select(length == 1) | .[0] | objects |
+    {permissions: (.permissions | .deny += ["write_file(*)", "command(*)"])}
+  ' "$user" 2>/dev/null
 }
 
 if [ "$ACCESS" = read-only ]; then
   # The mode is pinned so every account behaves the same. Deny rules beat it, and beat allow rules.
-  AGY_FLAGS=(--mode=accept-edits --settings "$(read_only_settings)")
+  settings=$(read_only_settings) || die "cannot apply read-only permissions" "Check ~/.gemini/antigravity-cli/settings.json."
+  AGY_FLAGS=(--mode=accept-edits --settings "$settings")
   MODE_LABEL="read-only (deny rules)"
 elif [ "$EDIT_MODE" = auto ]; then
   AGY_FLAGS=(--mode=auto)
